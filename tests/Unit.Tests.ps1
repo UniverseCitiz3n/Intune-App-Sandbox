@@ -284,6 +284,97 @@ Describe "SANDBOX COMPANION RUNTIME" {
 	}
 }
 
+Describe "WINDOWS SANDBOX STARTUP" {
+	BeforeAll {
+		$ConfigFolder = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration'
+		. (Join-Path $ConfigFolder 'New-WSBConfig.ps1')
+		. (Join-Path $ConfigFolder 'New-PreLogonScriptContent.ps1')
+	}
+
+	It "creates a quoted launcher and Companion session for both execution contexts" {
+		$folderName = "Install Bob's App & Tools [QA]"
+		$fixture = Join-Path $TestDrive 'HostFixture'
+		$packageFolder = Join-Path $fixture $folderName
+		$packagePath = Join-Path $packageFolder "$folderName.intunewin"
+		$operatingFolder = Join-Path $fixture 'SandboxEnvironment'
+		$bin = Join-Path $operatingFolder 'bin'
+		$null = [IO.Directory]::CreateDirectory($packageFolder)
+		$null = [IO.Directory]::CreateDirectory($fixture)
+		$null = [IO.Directory]::CreateDirectory($bin)
+		[IO.File]::WriteAllText($packagePath, '')
+		[IO.File]::WriteAllText((Join-Path $bin 'IntuneAppSandbox.ModuleVersion.txt'), '1.4.0')
+		foreach ($name in 'New-WSBConfig.ps1', 'New-LogonScriptContent.ps1', 'New-PreLogonScriptContent.ps1') {
+			Copy-Item -LiteralPath (Join-Path $ConfigFolder $name) -Destination $fixture
+		}
+		$script = [IO.File]::ReadAllText((Join-Path $ConfigFolder 'Invoke-Test.ps1'))
+		$script = $script.Replace("'C:\SandboxEnvironment'", "'$($operatingFolder.Replace("'", "''"))'")
+		$fixtureScript = Join-Path $fixture 'Invoke-Test.ps1'
+		[IO.File]::WriteAllText($fixtureScript, $script)
+		Mock Start-Process {}
+
+		foreach ($runAsUser in $false, $true) {
+			& $fixtureScript -PackagePath $packagePath -RunAsUser:$runAsUser
+			$wsbPath = Join-Path $operatingFolder "$folderName.wsb"
+			$config = [xml](Get-Content -LiteralPath $wsbPath -Raw)
+			$config.Configuration.LogonCommand.Command | Should -Be "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"C:\Users\WDAGUtilityAccount\Desktop\bin\${folderName}_PreLogonCommand.ps1`""
+			$context = Get-Content -LiteralPath (Join-Path $bin "${folderName}_Session.json") -Raw | ConvertFrom-Json
+			$context.PackageFolder | Should -Be $folderName
+			$context.Setup | Should -Be "$folderName.ps1"
+			$context.Identity | Should -Be $(if ($runAsUser) { 'WDAGUtilityAccount' } else { 'SYSTEM' })
+			$logon = Get-Content -LiteralPath (Join-Path $bin "${folderName}_LogonCommand.ps1") -Raw
+			$logon | Should -Match 'Initialize-SandboxCompanion\.ps1'
+			$logon | Should -Match 'Start-SandboxOperation -Action Install -Source Decoded -Initial'
+		}
+		Should -Invoke Start-Process -Times 2 -Exactly -ParameterFilter { $FilePath -eq $wsbPath }
+	}
+
+	It "launches the bootstrap for a package folder containing spaces and punctuation" {
+		$FolderName = 'Install Bob''s App & Tools [QA]'
+		$BinFolder = Join-Path $TestDrive 'bin'
+		$PackageFolder = Join-Path $TestDrive $FolderName
+		New-Item -Path $BinFolder, $PackageFolder -ItemType Directory | Out-Null
+		$PreLogonPath = Join-Path $BinFolder "${FolderName}_PreLogonCommand.ps1"
+		$LogonPath = Join-Path $BinFolder "${FolderName}_LogonCommand.ps1"
+
+		$WsbPath = Join-Path $TestDrive "$FolderName.wsb"
+		New-WSBConfig -OutputPath $WsbPath -HostFolder $PackageFolder -BinFolder $BinFolder -PreLogonScriptPath $PreLogonPath | Out-Null
+		$Config = [xml](Get-Content -LiteralPath $WsbPath -Raw)
+		$PreLogonCommand = $Config.Configuration.LogonCommand.Command
+
+		# Run the generated launcher with harmless stand-ins for the guest-only commands.
+		$PreLogon = New-PreLogonScriptContent -SandboxDesktopPath $TestDrive -PackageFolderName $FolderName
+		Set-Content -LiteralPath $PreLogonPath -Value $PreLogon -Encoding UTF8
+		Set-Content -LiteralPath (Join-Path $BinFolder 'New-ToastNotification.ps1') -Value 'function New-ToastNotification { Write-Host "toast helper reached" }'
+		Set-Content -LiteralPath $LogonPath -Value 'New-ToastNotification; throw "logon error recorded"'
+
+		$Process = [System.Diagnostics.ProcessStartInfo]::new()
+		$Process.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+		$Process.Arguments = $PreLogonCommand -replace '^powershell\.exe ', ''
+		$Process.UseShellExecute = $false
+		$Process.RedirectStandardError = $true
+		$Process.RedirectStandardOutput = $true
+		$Child = [System.Diagnostics.Process]::Start($Process)
+		$stdout = $Child.StandardOutput.ReadToEndAsync()
+		$stderr = $Child.StandardError.ReadToEndAsync()
+		try {
+			if (!$Child.WaitForExit(60000)) {
+				Stop-Process -Id $Child.Id
+				throw 'The generated launcher did not finish within 60 seconds.'
+			}
+			$Child.ExitCode | Should -Not -Be 0
+			$stdout.GetAwaiter().GetResult() | Should -Match 'toast helper reached'
+			$stderr.GetAwaiter().GetResult() | Should -Match 'logon error recorded'
+		}
+		finally {
+			$Child.Dispose()
+		}
+
+		$Transcript = Get-Content -LiteralPath (Join-Path $TestDrive 'Intune-App-Sandbox-startup.log') -Raw
+		$Transcript | Should -Match 'toast helper reached'
+		$Transcript | Should -Match 'logon error recorded'
+	}
+}
+
 Describe "VS CODE EXTENSION COMPATIBILITY" {
 	It "accepts the extension's package path and user-context arguments" {
 		$ScriptPath = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Invoke-Test.ps1'

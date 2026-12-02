@@ -198,7 +198,7 @@ C:\SandboxEnvironment\
 |-------|----------|
 | Context menu not appearing | Run `Add-SandboxShell` as Administrator |
 | Sandbox won't start | Ensure Windows Sandbox feature is enabled |
-| Sandbox opens but the Companion or initial install does not start | Open `Intune-App-Sandbox-startup.log` on the sandbox desktop before closing the session. If the log is missing after updating the scripts, start a new test from the context menu to regenerate the `.wsb` file. |
+| Sandbox opens but the Companion or initial install does not start | Once the bootstrap runs, startup and Companion provisioning errors produce `Intune-App-Sandbox-startup.log` on the desktop; successful startup does not. A missing log does not prove success. Check installer results separately under `C:\ProgramData\IntuneAppSandbox\Runs`. After updating the scripts, start a new test from the context menu to regenerate the `.wsb` file. |
 | Package fails to decode | Verify the `.intunewin` file is not corrupted |
 | Script not executing | Check that folder name matches script name |
 

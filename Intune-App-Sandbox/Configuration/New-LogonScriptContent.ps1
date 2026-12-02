@@ -66,6 +66,8 @@ function New-LogonScriptContent {
         $FallbackRunnerContentLiteral = & $Quote $FallbackRunnerContent
 
     $GeneratedScript = @"
+param([ref]`$StartupHasError)
+
 `$ErrorActionPreference = 'Stop'
     New-ToastNotification -XmlPath $ToastXmlLiteral -Title $ToastTitleLiteral -Body 'Preparing Sandbox Companion and decoding package'
 
@@ -79,6 +81,8 @@ function New-LogonScriptContent {
         & `$Initializer -ContextPath `$ContextPath
     } catch {
         `$CompanionReady = `$false
+        if (`$null -ne `$StartupHasError) { `$StartupHasError.Value = `$true }
+        Write-Warning "Companion provisioning failed: `$(`$_.Exception.Message). Continuing with the initial installation." -WarningAction Continue
         [IO.File]::AppendAllText((Join-Path $TempFolderLiteral 'CompanionProvisioning.log'), "`$([DateTime]::UtcNow.ToString('o')) Companion unavailable: `$_`r`n")
     }
 

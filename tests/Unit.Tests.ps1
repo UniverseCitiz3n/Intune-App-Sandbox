@@ -289,6 +289,111 @@ Describe "WINDOWS SANDBOX STARTUP" {
 		$ConfigFolder = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration'
 		. (Join-Path $ConfigFolder 'New-WSBConfig.ps1')
 		. (Join-Path $ConfigFolder 'New-PreLogonScriptContent.ps1')
+		. (Join-Path $ConfigFolder 'New-LogonScriptContent.ps1')
+
+		function Invoke-TestBootstrap {
+			param([string]$Command, [string]$TempFolder)
+
+			$Process = [System.Diagnostics.ProcessStartInfo]::new()
+			$Process.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+			$Process.Arguments = $Command -replace '^powershell\.exe ', ''
+			$Process.UseShellExecute = $false
+			$Process.RedirectStandardError = $true
+			$Process.RedirectStandardOutput = $true
+			$Process.EnvironmentVariables['TEMP'] = $TempFolder
+			$Process.EnvironmentVariables['TMP'] = $TempFolder
+			$Child = [System.Diagnostics.Process]::Start($Process)
+			$stdout = $Child.StandardOutput.ReadToEndAsync()
+			$stderr = $Child.StandardError.ReadToEndAsync()
+			try {
+				if (!$Child.WaitForExit(60000)) {
+					Stop-Process -Id $Child.Id
+					throw 'The generated launcher did not finish within 60 seconds.'
+				}
+				[pscustomobject]@{
+					ExitCode = $Child.ExitCode
+					Stdout = $stdout.GetAwaiter().GetResult()
+					Stderr = $stderr.GetAwaiter().GetResult()
+				}
+			}
+			finally {
+				$Child.Dispose()
+			}
+		}
+
+		function New-TestSandboxStartupFixture {
+			param([string]$Root, [switch]$FailProvisioning)
+
+			$desktop = Join-Path $Root 'Desktop'
+			$bin = Join-Path $desktop 'bin'
+			$work = Join-Path $desktop 'work'
+			$source = Join-Path $Root 'DecodedFixture'
+			$temp = Join-Path $Root 'Temp'
+			$packageFolder = Join-Path $desktop 'Install-App'
+			foreach ($directory in $bin, $work, $source, $temp, $packageFolder) {
+				$null = [IO.Directory]::CreateDirectory($directory)
+			}
+			$package = Join-Path $packageFolder 'Install-App.intunewin'
+			[IO.File]::WriteAllText($package, 'fixture')
+			[IO.File]::WriteAllText((Join-Path $source 'Install-App.ps1'), 'exit 0')
+			Add-Type -AssemblyName System.IO.Compression.FileSystem
+			[IO.Compression.ZipFile]::CreateFromDirectory($source, (Join-Path $work 'Install-App.intunewin.decoded'))
+
+			$helper = @'
+$fixtureWork = Join-Path (Split-Path -Parent $PSScriptRoot) 'work'
+function New-ToastNotification {}
+function Start-Process {
+    [CmdletBinding()]
+    param($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$PassThru, [switch]$Wait, $WindowStyle)
+    if ($PassThru) { return [pscustomobject]@{ ExitCode = 0 } }
+    [IO.File]::WriteAllText((Join-Path $fixtureWork 'companion-started.txt'), '')
+}
+function Import-Module {}
+function Read-SandboxJson { [pscustomobject]@{ DecodedRoot = $fixtureWork; Stage = 'Provisioning' } }
+function Resolve-SandboxPath($Root, $Path) { Join-Path $Root $Path }
+function Write-SandboxJson {}
+function Start-SandboxOperation {
+    param($Action, $Source, [switch]$Initial)
+    if ($Action -ne 'Install' -or $Source -ne 'Decoded' -or !$Initial) { throw 'Unexpected operation request.' }
+    [IO.File]::WriteAllText((Join-Path $fixtureWork 'initial-scheduled.txt'), '')
+    'fixture-run'
+}
+function New-ScheduledTaskAction { [pscustomobject]@{} }
+function New-ScheduledTaskTrigger { [pscustomobject]@{} }
+function New-ScheduledTaskPrincipal { [pscustomobject]@{} }
+function New-ScheduledTaskSettingsSet { [pscustomobject]@{} }
+function Register-ScheduledTask {}
+function Start-ScheduledTask {
+    [IO.File]::WriteAllText((Join-Path $fixtureWork 'fallback-scheduled.txt'), '')
+    Write-Host 'fallback scheduled'
+}
+'@
+			Set-Content -LiteralPath (Join-Path $bin 'New-ToastNotification.ps1') -Value $helper -Encoding UTF8
+			$initializer = if ($FailProvisioning) { "throw 'provisioning fixture failure'" } else { '' }
+			Set-Content -LiteralPath (Join-Path $bin 'Initialize-SandboxCompanion.ps1') -Value $initializer -Encoding UTF8
+			$params = @{
+				ToastNotificationPath = $bin
+				ToastTitle = 'Intune App Sandbox'
+				SandboxTempFolder = $work
+				FullStartupPath = $package
+				SandboxDesktopPath = $desktop
+				FileName = 'Install-App.intunewin'
+				FileNameZIP = 'Install-App.zip'
+				FileNameRun = 'Install-App.ps1'
+				PackageFolderName = 'Install-App'
+				SessionContextPath = 'Install-App_Session.json'
+				RunAsUser = $false
+			}
+			$preLogonPath = Join-Path $bin 'Install-App_PreLogonCommand.ps1'
+			Set-Content -LiteralPath $preLogonPath -Value (New-PreLogonScriptContent -SandboxDesktopPath $desktop -PackageFolderName 'Install-App') -Encoding UTF8
+			Set-Content -LiteralPath (Join-Path $bin 'Install-App_LogonCommand.ps1') -Value (New-LogonScriptContent -Params $params) -Encoding UTF8
+			[pscustomobject]@{
+				Desktop = $desktop
+				Work = $work
+				Temp = $temp
+				Command = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $preLogonPath)
+			}
+		}
 	}
 
 	It "creates a quoted launcher and Companion session for both execution contexts" {
@@ -328,11 +433,39 @@ Describe "WINDOWS SANDBOX STARTUP" {
 		Should -Invoke Start-Process -Times 2 -Exactly -ParameterFilter { $FilePath -eq $wsbPath }
 	}
 
+	It "does not create or remove a desktop error log after successful startup" {
+		$desktop = Join-Path $TestDrive "Success's Desktop"
+		$bin = Join-Path $desktop 'bin'
+		$temp = Join-Path $TestDrive 'SuccessTemp'
+		$null = [IO.Directory]::CreateDirectory($bin)
+		$null = [IO.Directory]::CreateDirectory($temp)
+		$preLogonPath = Join-Path $bin 'Success_PreLogonCommand.ps1'
+		$logonPath = Join-Path $bin 'Success_LogonCommand.ps1'
+		$desktopLog = Join-Path $desktop 'Intune-App-Sandbox-startup.log'
+		Set-Content -LiteralPath $preLogonPath -Value (New-PreLogonScriptContent -SandboxDesktopPath $desktop -PackageFolderName 'Success') -Encoding UTF8
+		Set-Content -LiteralPath (Join-Path $bin 'New-ToastNotification.ps1') -Value 'function New-ToastNotification {}'
+		Set-Content -LiteralPath $logonPath -Value 'Write-Host "startup complete"'
+		$command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $preLogonPath
+
+		$result = Invoke-TestBootstrap -Command $command -TempFolder $temp
+		$result.ExitCode | Should -Be 0
+		$result.Stdout | Should -Match 'startup complete'
+		Test-Path -LiteralPath $desktopLog | Should -BeFalse
+		@(Get-ChildItem -LiteralPath $temp -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
+
+		Set-Content -LiteralPath $desktopLog -Value 'previous diagnostic'
+		$result = Invoke-TestBootstrap -Command $command -TempFolder $temp
+		$result.ExitCode | Should -Be 0
+		(Get-Content -LiteralPath $desktopLog -Raw).Trim() | Should -Be 'previous diagnostic'
+	}
+
 	It "launches the bootstrap for a package folder containing spaces and punctuation" {
 		$FolderName = 'Install Bob''s App & Tools [QA]'
 		$BinFolder = Join-Path $TestDrive 'bin'
 		$PackageFolder = Join-Path $TestDrive $FolderName
 		New-Item -Path $BinFolder, $PackageFolder -ItemType Directory | Out-Null
+		$TempFolder = Join-Path $TestDrive 'FailureTemp'
+		$null = [IO.Directory]::CreateDirectory($TempFolder)
 		$PreLogonPath = Join-Path $BinFolder "${FolderName}_PreLogonCommand.ps1"
 		$LogonPath = Join-Path $BinFolder "${FolderName}_LogonCommand.ps1"
 
@@ -347,31 +480,58 @@ Describe "WINDOWS SANDBOX STARTUP" {
 		Set-Content -LiteralPath (Join-Path $BinFolder 'New-ToastNotification.ps1') -Value 'function New-ToastNotification { Write-Host "toast helper reached" }'
 		Set-Content -LiteralPath $LogonPath -Value 'New-ToastNotification; throw "logon error recorded"'
 
-		$Process = [System.Diagnostics.ProcessStartInfo]::new()
-		$Process.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-		$Process.Arguments = $PreLogonCommand -replace '^powershell\.exe ', ''
-		$Process.UseShellExecute = $false
-		$Process.RedirectStandardError = $true
-		$Process.RedirectStandardOutput = $true
-		$Child = [System.Diagnostics.Process]::Start($Process)
-		$stdout = $Child.StandardOutput.ReadToEndAsync()
-		$stderr = $Child.StandardError.ReadToEndAsync()
-		try {
-			if (!$Child.WaitForExit(60000)) {
-				Stop-Process -Id $Child.Id
-				throw 'The generated launcher did not finish within 60 seconds.'
-			}
-			$Child.ExitCode | Should -Not -Be 0
-			$stdout.GetAwaiter().GetResult() | Should -Match 'toast helper reached'
-			$stderr.GetAwaiter().GetResult() | Should -Match 'logon error recorded'
-		}
-		finally {
-			$Child.Dispose()
-		}
+		$Result = Invoke-TestBootstrap -Command $PreLogonCommand -TempFolder $TempFolder
+		$Result.ExitCode | Should -Not -Be 0
+		$Result.Stdout | Should -Match 'toast helper reached'
+		$Result.Stderr | Should -Match 'logon error recorded'
 
 		$Transcript = Get-Content -LiteralPath (Join-Path $TestDrive 'Intune-App-Sandbox-startup.log') -Raw
 		$Transcript | Should -Match 'toast helper reached'
 		$Transcript | Should -Match 'logon error recorded'
+		@(Get-ChildItem -LiteralPath $TempFolder -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
+	}
+
+	It "writes a desktop error if the startup transcript cannot be started" {
+		$desktop = Join-Path $TestDrive 'TranscriptFailureDesktop'
+		$bin = Join-Path $desktop 'bin'
+		$null = [IO.Directory]::CreateDirectory($bin)
+		$invalidTemp = Join-Path $TestDrive 'NotADirectory'
+		[IO.File]::WriteAllText($invalidTemp, 'fixture')
+		$preLogonPath = Join-Path $bin 'Failure_PreLogonCommand.ps1'
+		Set-Content -LiteralPath $preLogonPath -Value (New-PreLogonScriptContent -SandboxDesktopPath $desktop -PackageFolderName 'Failure') -Encoding UTF8
+		Set-Content -LiteralPath (Join-Path $bin 'New-ToastNotification.ps1') -Value 'function New-ToastNotification {}'
+		Set-Content -LiteralPath (Join-Path $bin 'Failure_LogonCommand.ps1') -Value 'Write-Host "unexpected startup"'
+		$command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $preLogonPath
+
+		$result = Invoke-TestBootstrap -Command $command -TempFolder $invalidTemp
+		$result.ExitCode | Should -Not -Be 0
+		$result.Stdout | Should -Not -Match 'unexpected startup' -Because $result.Stderr
+		$desktopLog = Join-Path $desktop 'Intune-App-Sandbox-startup.log'
+		Test-Path -LiteralPath $desktopLog -PathType Leaf | Should -BeTrue
+		Get-Content -LiteralPath $desktopLog -Raw | Should -Not -BeNullOrEmpty
+	}
+
+	It "starts the Companion and initial operation without creating a desktop error log" {
+		$fixture = New-TestSandboxStartupFixture -Root (Join-Path $TestDrive 'CompanionSuccess')
+		$result = Invoke-TestBootstrap -Command $fixture.Command -TempFolder $fixture.Temp
+		$result.ExitCode | Should -Be 0 -Because $result.Stderr
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'initial-scheduled.txt') | Should -BeTrue
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'companion-started.txt') | Should -BeTrue
+		Test-Path -LiteralPath (Join-Path $fixture.Desktop 'Intune-App-Sandbox-startup.log') | Should -BeFalse
+		@(Get-ChildItem -LiteralPath $fixture.Temp -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
+	}
+
+	It "reports Companion provisioning failure while continuing the fallback installation" {
+		$fixture = New-TestSandboxStartupFixture -Root (Join-Path $TestDrive 'CompanionFailure') -FailProvisioning
+		$result = Invoke-TestBootstrap -Command $fixture.Command -TempFolder $fixture.Temp
+		$result.ExitCode | Should -Be 0
+		$result.Stdout | Should -Match 'fallback scheduled'
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'fallback-scheduled.txt') | Should -BeTrue
+		$transcript = Get-Content -LiteralPath (Join-Path $fixture.Desktop 'Intune-App-Sandbox-startup.log') -Raw
+		$transcript | Should -Match 'provisioning fixture failure'
+		$transcript | Should -Match 'fallback scheduled'
+		Get-Content -LiteralPath (Join-Path $fixture.Work 'CompanionProvisioning.log') -Raw | Should -Match 'provisioning fixture failure'
+		@(Get-ChildItem -LiteralPath $fixture.Temp -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
 	}
 }
 

@@ -4,7 +4,7 @@ function New-PreLogonScriptContent {
         Generates the pre-logon script content for sandbox initialization.
     .DESCRIPTION
         Creates the PowerShell script that loads the toast helper, runs the main
-        logon script, and records startup errors on the sandbox desktop.
+        logon script, and writes a desktop transcript only when startup fails.
     .PARAMETER SandboxDesktopPath
         The sandbox desktop path (e.g., C:\Users\WDAGUtilityAccount\Desktop).
     .PARAMETER PackageFolderName
@@ -24,17 +24,38 @@ function New-PreLogonScriptContent {
 
     @"
 `$ErrorActionPreference = 'Stop'
-Start-Transcript -LiteralPath (Join-Path '$DesktopLiteral' 'Intune-App-Sandbox-startup.log') | Out-Null
+`$DesktopLogPath = Join-Path '$DesktopLiteral' 'Intune-App-Sandbox-startup.log'
+`$StartupHasError = `$false
+`$TranscriptStarted = `$false
 try {
+    `$TranscriptPath = Join-Path ([IO.Path]::GetTempPath()) ('Intune-App-Sandbox-startup-{0}.log' -f [guid]::NewGuid().ToString('N'))
+    Start-Transcript -LiteralPath `$TranscriptPath -NoClobber | Out-Null
+    if (!(Test-Path -LiteralPath `$TranscriptPath -PathType Leaf)) {
+        Stop-Transcript | Out-Null
+        throw "The startup transcript was not created: `$TranscriptPath"
+    }
+    `$TranscriptStarted = `$true
     . (Join-Path `$PSScriptRoot 'New-ToastNotification.ps1')
-    & (Join-Path `$PSScriptRoot '$LogonScriptLiteral')
+    & (Join-Path `$PSScriptRoot '$LogonScriptLiteral') -StartupHasError ([ref]`$StartupHasError)
 }
 catch {
-    Write-Error -ErrorRecord `$_ -ErrorAction Continue
+    `$StartupHasError = `$true
+    `$StartupError = `$_
+    Write-Error -ErrorRecord `$StartupError -ErrorAction Continue
+    if (!`$TranscriptStarted) {
+        `$StartupError | Format-List * -Force | Out-String | Set-Content -LiteralPath `$DesktopLogPath -Encoding UTF8 -Force
+    }
     throw
 }
 finally {
-    Stop-Transcript | Out-Null
+    if (`$TranscriptStarted) {
+        Stop-Transcript | Out-Null
+        if (`$StartupHasError) {
+            Move-Item -LiteralPath `$TranscriptPath -Destination `$DesktopLogPath -Force
+        } else {
+            Remove-Item -LiteralPath `$TranscriptPath -Force
+        }
+    }
 }
 "@
 }

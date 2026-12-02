@@ -16,6 +16,7 @@ A PowerShell module that enables you to pack and test [Win32 Content Prep Tool](
 - **PSADT support** — Automatic detection of PowerShell App Deployment Toolkit (v3 & v4) packages
 - **Exit code capture** — Retrieve `$LASTEXITCODE` from script execution for validation
 - **Toast notifications** — Visual progress feedback inside the Sandbox
+- **Sandbox desktop companion** — Retry installation, test an explicit uninstall, and inspect run logs
 
 ## 📋 Prerequisites
 
@@ -83,9 +84,18 @@ Update-SandboxShell
 
 1. Right-click the `.intunewin` file → **Run test in Sandbox (SYSTEM)** or **Run test in Sandbox (User)**
 
-2. Windows Sandbox launches and executes your script in the selected context
+2. Windows Sandbox decodes the package, performs the initial installation, and adds **Intune App Sandbox** to the guest desktop
+3. Open the desktop companion to repeat an installation or run an uninstall
 
-3. Review the results in the Sandbox environment
+Extraction uses .NET's built-in ZIP support. You do not need to install the `Expand-Archive` cmdlet in the Sandbox.
+
+The companion can run from **decoded files in `C:\Temp`** or from the **original mapped package folder**. Decoded files are selected by default. The original folder is writable from Sandbox, so changes made there also affect the host folder; the companion warns before using it.
+
+For standard packages, uninstall requires you to select a package-local `.ps1` uninstall script. PSADT v3/v4 uninstall is offered only when the detected toolkit entry point declares its `DeploymentType` parameter. Registry `UninstallString` values are inventory data only and are never run automatically.
+
+Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported to `IntuneAppSandboxResults\<session>\<run>` under the mapped package folder. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
+
+The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation is not rollback; an interrupted run requires a fresh Sandbox before another test.
 
 The VS Code extension can also launch `Invoke-Test.ps1` directly. Its `-PackagePath` parameter and optional `-RunAsUser` switch remain supported.
 
@@ -98,7 +108,7 @@ The module automatically detects PowerShell App Deployment Toolkit packages:
 | Package Type | Detection | Setup File |
 |--------------|-----------|------------|
 | **PSADT v3** | Folder name contains `PSADT` | `Deploy-Application.exe` |
-| **PSADT v4** | Folder name contains `PSADTv4` | `Invoke-AppDeployToolkit.exe` |
+| **PSADT v4** | Package contains `Invoke-AppDeployToolkit.ps1` | `Invoke-AppDeployToolkit.ps1` |
 | **Standard** | Any other folder | `<FolderName>.ps1` |
 
 ## ⚙️ How It Works
@@ -123,9 +133,10 @@ The module automatically detects PowerShell App Deployment Toolkit packages:
 │  │  ┌───────────────────────────────────────────────────────┐  ││
 │  │  │ 1. Decode .intunewin using IntuneWinAppUtilDecoder    │  ││
 │  │  │ 2. Extract package contents to C:\Temp                │  ││
-│  │  │ 3. Create scheduled task running as SYSTEM            │  ││
-│  │  │ 4. Execute install script                             │  ││
-│  │  │ 5. Capture $LASTEXITCODE to file                      │  ││
+│  │  │ 3. Copy the companion to guest-local ProgramData       │  ││
+│  │  │ 4. Schedule the initial install in the selected context│  ││
+│  │  │ 5. Capture operation results and create a desktop link │  ││
+│  │  │ 6. Run later GUI requests through the same worker      │  ││
 │  │  └───────────────────────────────────────────────────────┘  ││
 │  └─────────────────────────────────────────────────────────────┘│
 └─────────────────────────────────────────────────────────────────┘
@@ -142,7 +153,7 @@ A `.wsb` file is dynamically generated with:
   <MappedFolders>
     <MappedFolder>
       <HostFolder>C:\Path\To\Your\Package</HostFolder>
-      <ReadOnly>true</ReadOnly>
+      <ReadOnly>false</ReadOnly>
     </MappedFolder>
     <MappedFolder>
       <HostFolder>C:\SandboxEnvironment\bin</HostFolder>
@@ -150,22 +161,14 @@ A `.wsb` file is dynamically generated with:
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -WindowStyle Hidden -noprofile -executionpolicy bypass -Command ...</Command>
+    <Command>powershell.exe -WindowStyle Hidden -noprofile -executionpolicy bypass -File ...</Command>
   </LogonCommand>
 </Configuration>
 ```
 
-### SYSTEM Context Execution
+### Operation results
 
-The module uses a scheduled task to run scripts as the SYSTEM user—the same context Intune uses for Win32 app deployments:
-
-```powershell
-# Nested PowerShell captures exit code
-$Action = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument '-ex bypass "powershell {& C:\Temp\Install.ps1};New-Item C:\Temp\$Lastexitcode.code -force"'
-```
-
-This nested approach ensures `$LASTEXITCODE` is captured correctly and saved to a file for verification.
+Operations use a guest-local worker and retain their raw process exit code, output, error stream, registry inventory snapshot, and timestamps under `C:\ProgramData\IntuneAppSandbox`. Initial-install results also keep the existing numeric `.code` marker and `detection.csv` in the mapped package folder. A zero exit code alone is not proof of successful Intune detection.
 
 ## 📁 File Structure
 
@@ -178,6 +181,9 @@ C:\SandboxEnvironment\
     ├── Invoke-Test.ps1             # Test orchestration script
     ├── New-WSBConfig.ps1           # Sandbox config generator
     ├── New-LogonScriptContent.ps1  # Logon script generator
+    ├── Initialize-SandboxCompanion.ps1
+    ├── Companion\                  # WPF window and launcher
+    ├── Runtime\                    # Shared guest operation runner
     ├── New-ToastNotification.ps1   # Toast notification helper
     └── toast.xml                   # Toast notification template
 ```

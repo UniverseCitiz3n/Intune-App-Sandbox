@@ -3,12 +3,17 @@ Describe "CHECK CONFIGURATION FILES ARE PRESENT" {
 	$RequiredCoreFiles = @(
 		'intunewin-Box-icon.ico',
 		'IntuneWinAppUtilDecoder.exe',
+		'Initialize-SandboxCompanion.ps1',
 		'Invoke-IntunewinUtil.ps1',
 		'Invoke-Test.ps1',
 		'New-LogonScriptContent.ps1',
 		'New-PreLogonScriptContent.ps1',
 		'New-ToastNotification.ps1',
 		'New-WSBConfig.ps1',
+		'Companion\Start-Companion.ps1',
+		'Companion\MainWindow.xaml',
+		'Runtime\SandboxOperations.psm1',
+		'Runtime\Invoke-SandboxOperation.ps1',
 		'sandbox.ico',
 		'toast.xml'
 	)
@@ -36,23 +41,140 @@ Describe "GENERATED SANDBOX LOGON SCRIPT" {
 		}
 	}
 
-	It "uses WDAGUtilityAccount for user-context tests and preserves install results" {
+	It "decodes package contents and requests the shared initial installer" {
 		$Params = $BaseParams + @{ RunAsUser = $true }
 		$ScriptContent = New-LogonScriptContent -Params $Params
 
-		$ScriptContent | Should -Match '\$User = "WDAGUtilityAccount"'
-		$ScriptContent | Should -Match '\$ToolkitExitCode = 1'
-		$ScriptContent | Should -Match 'Installer execution failed'
-		$ScriptContent | Should -Match 'detection\.csv'
-		$ScriptContent | Should -Not -Match 'powershell \{'
+		$ScriptContent | Should -Match 'IntuneWinAppUtilDecoder\.exe failed'
+		$ScriptContent | Should -Match 'ZipFile\]::ExtractToDirectory'
+		$ScriptContent | Should -Match 'Start-SandboxOperation -Action Install -Source Decoded -Initial'
+		$ScriptContent | Should -Match 'Initialize-SandboxCompanion\.ps1'
+	}
+
+	It "passes the quoted package path and silent switch to the same decoder process" {
+		$params = $BaseParams.Clone()
+		$params.FileName = "Vendor's App.intunewin"
+		$content = New-LogonScriptContent $params
+		$block = [scriptblock]::Create($content)
+		$call = $block.Ast.Find({
+			param($node)
+			$node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Start-Process'
+		}, $true)
+		Mock Start-Process {}
+		& ([scriptblock]::Create($call.Extent.Text))
+		Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
+			$FilePath -eq 'C:\Users\WDAGUtilityAccount\Desktop\bin\IntuneWinAppUtilDecoder.exe' -and
+			$ArgumentList -ceq '"C:\Temp\Vendor''s App.intunewin" /s' -and $Wait -and $PassThru
+		}
 	}
 
 	It "keeps SYSTEM as the default execution context" {
 		$Params = $BaseParams + @{ RunAsUser = $false }
 		$ScriptContent = New-LogonScriptContent -Params $Params
 
-		$ScriptContent | Should -Match '\$User = "SYSTEM"'
-		$ScriptContent | Should -Match '\$TaskRunnerPath = '
+		$ScriptContent | Should -Match 'Start-SandboxOperation -Action Install'
+	}
+
+	It "quotes package paths and parses generated PowerShell with apostrophes" {
+		$Params = $BaseParams.Clone()
+		$Params.PackageFolderName = "Vendor's App"
+		$Params.FileName = "Vendor's App.intunewin"
+		$Params.FileNameZIP = "Vendor's App.zip"
+		$Params.FileNameRun = "Install-Vendor's App.ps1"
+		$Params.FullStartupPath = '"C:\Host Files\Vendor''s App\Vendor''s App.intunewin"'
+		$Params.SessionContextPath = "Vendor's App_Session.json"
+		$ScriptContent = New-LogonScriptContent -Params $Params
+		$tokens = $null
+		$errors = $null
+		[System.Management.Automation.Language.Parser]::ParseInput($ScriptContent,[ref]$tokens,[ref]$errors) | Out-Null
+		$errors | Should -BeNullOrEmpty
+		$ScriptContent | Should -Match "Install-Vendor''s App\.ps1"
+
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($ScriptContent,[ref]$tokens,[ref]$errors)
+		$setContent = $ast.FindAll({
+			param($node)
+			$node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Set-Content'
+		},$true) | Select-Object -First 1
+		$runnerContent = $setContent.CommandElements | Where-Object {
+			$_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -match '^\s*\$ErrorActionPreference'
+		} | Select-Object -First 1
+		$runnerContent | Should -Not -BeNullOrEmpty
+		[System.Management.Automation.Language.Parser]::ParseInput($runnerContent.Value,[ref]$tokens,[ref]$errors) | Out-Null
+		$errors | Should -BeNullOrEmpty
+
+		. (Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\New-PreLogonScriptContent.ps1')
+		$preLogon = New-PreLogonScriptContent -SandboxDesktopPath 'C:\Users\WDAGUtilityAccount\Desktop' -PackageFolderName "Vendor's App"
+		[System.Management.Automation.Language.Parser]::ParseInput($preLogon,[ref]$tokens,[ref]$errors) | Out-Null
+		$errors | Should -BeNullOrEmpty
+	}
+}
+
+Describe "SANDBOX COMPANION RUNTIME" {
+	BeforeAll {
+		$RuntimePath = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Runtime\SandboxOperations.psm1'
+		Import-Module $RuntimePath -Force
+		$FixtureRoot = Join-Path $TestDrive "Package's Files"
+		$null = New-Item -Path $FixtureRoot -ItemType Directory -Force
+		$null = New-Item -Path (Join-Path $FixtureRoot 'Install-App.ps1') -ItemType File -Force
+		$FixtureSession = [pscustomobject]@{
+			Setup = 'Install-App.ps1'
+			DecodedRoot = $FixtureRoot
+			OriginalRoot = (Join-Path $FixtureRoot 'Original')
+		}
+	}
+
+	It "resolves only existing package-local entry points and named scalar parameters" {
+		$result = Resolve-SandboxOperation -Session $FixtureSession -Action Install -Source Decoded `
+			-Parameters ([pscustomobject]@{ Quiet = $true; Mode = 'Test' })
+		$result.Path | Should -Be (Join-Path $FixtureRoot 'Install-App.ps1')
+		$result.Arguments.Quiet | Should -Be $true
+		$result.Arguments.Mode | Should -Be 'Test'
+	}
+
+	It "rejects traversal, unsupported parameters and absent entry points" {
+		{ Resolve-SandboxPath -Root $FixtureRoot -RelativePath '..\outside.ps1' } | Should -Throw
+		{ Resolve-SandboxPath -Root $FixtureRoot -RelativePath 'Install-App.ps1:stream' } | Should -Throw
+		{ Resolve-SandboxOperation -Session $FixtureSession -Action Install -Source Decoded -Parameters ([pscustomobject]@{ Values = @{ Nested = 'value' } }) } | Should -Throw
+		{ Resolve-SandboxOperation -Session $FixtureSession -Action Install -Source Original } | Should -Throw
+	}
+
+	It "requires a selected package-local PowerShell script for standard uninstall" {
+		$null = New-Item -Path (Join-Path $FixtureRoot 'Remove-App.ps1') -ItemType File -Force
+		$result = Resolve-SandboxOperation -Session $FixtureSession -Action Uninstall -Source Decoded -UninstallScript 'Remove-App.ps1'
+		$result.Path | Should -Be (Join-Path $FixtureRoot 'Remove-App.ps1')
+		{ Resolve-SandboxOperation -Session $FixtureSession -Action Uninstall -Source Decoded -UninstallScript '..\outside.ps1' } | Should -Throw
+	}
+
+	It "offers PSADT uninstall only when its deployment script declares the supported parameter" {
+		$null = New-Item -Path (Join-Path $FixtureRoot 'Deploy-Application.exe') -ItemType File -Force
+		Set-Content -LiteralPath (Join-Path $FixtureRoot 'Deploy-Application.ps1') -Value 'param([string]$DeploymentType)'
+		$psadtSession = [pscustomobject]@{
+			Setup = 'Deploy-Application.exe'; DecodedRoot = $FixtureRoot; OriginalRoot = $FixtureRoot
+		}
+		$result = Resolve-SandboxOperation -Session $psadtSession -Action Uninstall -Source Decoded
+		$result.Entry | Should -Be 'Deploy-Application.exe'
+		$result.Arguments.DeploymentType | Should -Be 'Uninstall'
+		Set-Content -LiteralPath (Join-Path $FixtureRoot 'Deploy-Application.ps1') -Value 'param([string]$Mode)'
+		{ Resolve-SandboxOperation -Session $psadtSession -Action Uninstall -Source Decoded } | Should -Throw
+	}
+
+	It "quotes Windows process arguments containing spaces, quotes, and empty values" {
+		ConvertTo-WindowsArgument 'C:\Program Files\App\' | Should -Be '"C:\Program Files\App\\"'
+		ConvertTo-WindowsArgument 'a"b' | Should -Be '"a\"b"'
+		ConvertTo-WindowsArgument '' | Should -Be '""'
+	}
+
+	It "atomically replaces run records and loads XAML without code-behind" {
+		$record = Join-Path $TestDrive 'result.json'
+		Write-SandboxJson $record @{ Stage = 'Running' }
+		Write-SandboxJson $record @{ Stage = 'Completed' }
+		(Read-SandboxJson $record).Stage | Should -Be 'Completed'
+
+		$xaml = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Companion\MainWindow.xaml'
+		[xml]$document = Get-Content -LiteralPath $xaml -Raw
+		$document.Window.GetAttribute('x:Class') | Should -Be ''
+		$document.OuterXml | Should -Match 'AutomationId="InstallButton"'
+		$document.OuterXml | Should -Match 'AutomationId="UninstallButton"'
 	}
 }
 

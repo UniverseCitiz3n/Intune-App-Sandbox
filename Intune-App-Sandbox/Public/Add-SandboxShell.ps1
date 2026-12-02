@@ -103,6 +103,16 @@ To correctly create intunewin package, please name parent folder as the same as 
     } else {
         Get-ChildItem -Path $PathModule\Configuration\* -Exclude 'IntuneWinAppUtil.exe' | Copy-Item -Destination $SandboxOperatingFolder -Recurse -Force
     }
+    $ModuleManifestPath = Join-Path $PathModule 'Intune-App-Sandbox.psd1'
+    if (!(Test-Path -LiteralPath $ModuleManifestPath -PathType Leaf)) {
+        throw "Module manifest not found: $ModuleManifestPath"
+    }
+    $ModuleVersion = (Import-PowerShellDataFile -Path $ModuleManifestPath).ModuleVersion
+    [IO.File]::WriteAllText(
+        (Join-Path $SandboxOperatingFolder 'IntuneAppSandbox.ModuleVersion.txt'),
+        $ModuleVersion,
+        [Text.UTF8Encoding]::new($false)
+    )
     Write-Host "
 Contex menu options:
 1 - Only Sandbox test context menus (SYSTEM and User)

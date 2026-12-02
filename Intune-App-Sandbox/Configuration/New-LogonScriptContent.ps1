@@ -1,18 +1,10 @@
 function New-LogonScriptContent {
     <#
     .SYNOPSIS
-        Generates the main logon script content for sandbox execution.
-    .DESCRIPTION
-        Creates the PowerShell script that decodes the .intunewin, runs the installer
-        via scheduled task as SYSTEM or as the current user (WDAGUtilityAccount), and captures the exit code.
-    .PARAMETER Params
-        Hashtable containing all required parameters for script generation.
+        Generates the Sandbox package preparation and initial-install script.
     #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [hashtable]$Params
-    )
+    param([Parameter(Mandatory)][hashtable]$Params)
 
     $ToastNotificationPath = $Params.ToastNotificationPath
     $ToastTitle = $Params.ToastTitle
@@ -23,81 +15,116 @@ function New-LogonScriptContent {
     $FileNameZIP = $Params.FileNameZIP
     $FileNameRun = $Params.FileNameRun
     $PackageFolderName = $Params.PackageFolderName
-    $RunAsUser = $Params.RunAsUser
-    $ScheduledTaskUser = if ($RunAsUser) { 'WDAGUtilityAccount' } else { 'SYSTEM' }
-    $TaskRunnerPathLiteral = "$SandboxTempFolder\${PackageFolderName}-TaskRunner.ps1".Replace("'", "''")
-    $ResultFolderLiteral = "$SandboxDesktopPath\$PackageFolderName".Replace("'", "''")
-    $ToastScriptLiteral = "$ToastNotificationPath\New-ToastNotification.ps1".Replace("'", "''")
-
-    @"
-New-ToastNotification -XmlPath $ToastNotificationPath\toast.xml -Title '$ToastTitle' -Body 'Pre-configurations and file decoding initiated'
-If (!(Test-Path -Path $SandboxTempFolder -PathType Container))
-{
-    New-Item -Path $SandboxTempFolder -ItemType Directory
-}
-Copy-Item -Path $FullStartupPath -Destination $SandboxTempFolder
-`$Decoder = Start-Process -FilePath $SandboxDesktopPath\bin\IntuneWinAppUtilDecoder.exe -ArgumentList "$SandboxTempFolder\$FileName /s" -NoNewWindow -PassThru -Wait
-
-Rename-Item -Path "$SandboxTempFolder\$FileName.decoded" -NewName `'$FileNameZIP`' -Force
-Expand-Archive -Path "$SandboxTempFolder\$FileNameZIP" -Destination $SandboxTempFolder -Force
-Remove-Item -Path "$SandboxTempFolder\$FileNameZIP" -Force
-New-ToastNotification -XmlPath $ToastNotificationPath\toast.xml -Title '$ToastTitle' -Body 'Decoding finished!'
-# register script as scheduled task
-`$TaskRunnerPath = '$TaskRunnerPathLiteral'
-`$TaskRunnerContent = @'
-`$ResultFolder = '$ResultFolderLiteral'
-`$ToastScript = '$ToastScriptLiteral'
-if (Test-Path -LiteralPath `$ToastScript -PathType Leaf) {
-    . `$ToastScript
-}
-
-if (Get-Command -Name New-ToastNotification -ErrorAction SilentlyContinue) {
-    New-ToastNotification -XmlPath $ToastNotificationPath\toast.xml -Title "$ToastTitle" -Body "Installing software"
-}
-
-try {
-    `$ToolkitExitCode = 1
-    & "$SandboxTempFolder\$FileNameRun"
-    `$InstallerSucceeded = `$?
-    if (`$LASTEXITCODE -ne `$null) {
-        `$ToolkitExitCode = [int]`$LASTEXITCODE
-    } elseif (`$InstallerSucceeded) {
-        `$ToolkitExitCode = 0
+    $SessionContextPath = $Params.SessionContextPath
+        $Quote = { param([string]$Value) "'" + $Value.Replace("'","''") + "'" }
+        $ToastXmlLiteral = & $Quote "$ToastNotificationPath\toast.xml"
+        $ToastTitleLiteral = & $Quote $ToastTitle
+        $TempFolderLiteral = & $Quote $SandboxTempFolder
+        $ZipFilenameLiteral = & $Quote $FileNameZIP
+        $StartupPathLiteral = & $Quote $FullStartupPath.Trim('"')
+        $InitializerLiteral = & $Quote "$SandboxDesktopPath\bin\Initialize-SandboxCompanion.ps1"
+        $ContextPathLiteral = & $Quote "$SandboxDesktopPath\bin\$SessionContextPath"
+        $DecoderLiteral = & $Quote "$SandboxDesktopPath\bin\IntuneWinAppUtilDecoder.exe"
+        $DecoderArgumentLiteral = & $Quote "`"$SandboxTempFolder\$FileName`" /s"
+        $DecodedArchiveLiteral = & $Quote "$SandboxTempFolder\$FileName.decoded"
+        $ZipArchiveLiteral = & $Quote "$SandboxTempFolder\$FileNameZIP"
+        $SetupFilenameLiteral = & $Quote $FileNameRun
+        $FallbackRunnerPathLiteral = & $Quote "$SandboxTempFolder\$PackageFolderName-TaskRunner.ps1"
+        $FallbackEntryPathLiteral = & $Quote "$SandboxTempFolder\$FileNameRun"
+        $FallbackResultPathLiteral = & $Quote "$SandboxDesktopPath\$PackageFolderName"
+        $FallbackPowerShellLiteral = & $Quote "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $ScheduledTaskUser = if ($Params.RunAsUser) { 'WDAGUtilityAccount' } else { 'SYSTEM' }
+        $UseExecutableLiteral = if ($FileNameRun -eq 'Deploy-Application.exe') { '$true' } else { '$false' }
+        $FallbackRunnerContent = @"
+    `$ErrorActionPreference = 'Stop'
+    `$RunPath = $FallbackEntryPathLiteral
+    `$ResultFolder = $FallbackResultPathLiteral
+    `$PowerShellPath = $FallbackPowerShellLiteral
+    `$UseExecutable = $UseExecutableLiteral
+    `$ExitCode = 1
+    try {
+        if (`$UseExecutable) {
+            `$Process = Start-Process -FilePath `$RunPath -WorkingDirectory (Split-Path `$RunPath) -PassThru -Wait -ErrorAction Stop
+        } else {
+            `$Arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + `$RunPath + '"'
+            `$Process = Start-Process -FilePath `$PowerShellPath -ArgumentList `$Arguments -WorkingDirectory (Split-Path `$RunPath) -PassThru -Wait -ErrorAction Stop
+        }
+        `$ExitCode = `$Process.ExitCode
+    } catch {
+        Write-Error "Installer execution failed: `$_" -ErrorAction Continue
     }
-}
-catch {
-    `$ToolkitExitCode = 1
-    Write-Error "Installer execution failed: `$_" -ErrorAction Continue
-}
-
-New-Item -Path "$SandboxTempFolder\`$ToolkitExitCode.code" -Force | Out-Null
-Copy-Item -LiteralPath "$SandboxTempFolder\`$ToolkitExitCode.code" -Destination `$ResultFolder -Force
-
-try {
-    Get-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction Ignore |
+    New-Item -Path (Join-Path '$SandboxTempFolder' "`$ExitCode.code") -ItemType File -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path '$SandboxTempFolder' "`$ExitCode.code") -Destination `$ResultFolder -Force
+    Get-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue |
         Where-Object DisplayName |
-        Select-Object -Property DisplayName, DisplayVersion, UninstallString, InstallDate |
-        Sort-Object -Property DisplayName |
-        Export-Csv -LiteralPath (Join-Path `$ResultFolder 'detection.csv') -NoTypeInformation -Force -ErrorAction Stop
-}
-catch {
-    Write-Error "Could not write detection.csv to '`$ResultFolder': `$_" -ErrorAction Continue
-}
-
-if (Get-Command -Name New-ToastNotification -ErrorAction SilentlyContinue) {
-    New-ToastNotification -XmlPath $ToastNotificationPath\toast.xml -Title "$ToastTitle" -Body "Installation completed with code: `$ToolkitExitCode"
-}
-
-exit `$ToolkitExitCode
-'@
-Set-Content -Path `$TaskRunnerPath -Value `$TaskRunnerContent -Encoding UTF8 -Force
-
-`$TaskActionArgument = '-ExecutionPolicy Bypass -File "' + `$TaskRunnerPath + '"'
-`$Trigger = New-ScheduledTaskTrigger -Once -At `$(Get-Date).AddSeconds(15)
-`$Trigger.EndBoundary = `$(Get-Date).AddSeconds(20).ToString('s')
-`$User = "$ScheduledTaskUser"
-`$Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument `$TaskActionArgument
-`$Settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit "01:00" -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName "Install App" -Trigger `$Trigger -User `$User -Action `$Action -Settings `$Settings -Force
+        Select-Object DisplayName,DisplayVersion,UninstallString,InstallDate |
+        Sort-Object DisplayName |
+        Export-Csv -LiteralPath (Join-Path `$ResultFolder 'detection.csv') -NoTypeInformation -Force
+    exit `$ExitCode
 "@
+        $FallbackRunnerContentLiteral = & $Quote $FallbackRunnerContent
+
+    $GeneratedScript = @"
+`$ErrorActionPreference = 'Stop'
+    New-ToastNotification -XmlPath $ToastXmlLiteral -Title $ToastTitleLiteral -Body 'Preparing Sandbox Companion and decoding package'
+
+    if (!(Test-Path -LiteralPath $TempFolderLiteral -PathType Container)) {
+        New-Item -Path $TempFolderLiteral -ItemType Directory -Force | Out-Null
+    }
+    `$Initializer = $InitializerLiteral
+    `$ContextPath = $ContextPathLiteral
+    `$CompanionReady = `$true
+    try {
+        & `$Initializer -ContextPath `$ContextPath
+    } catch {
+        `$CompanionReady = `$false
+        [IO.File]::AppendAllText((Join-Path $TempFolderLiteral 'CompanionProvisioning.log'), "`$([DateTime]::UtcNow.ToString('o')) Companion unavailable: `$_`r`n")
+    }
+
+    Copy-Item -LiteralPath $StartupPathLiteral -Destination $TempFolderLiteral -Force
+    `$Decoder = Start-Process -FilePath $DecoderLiteral -ArgumentList $DecoderArgumentLiteral -NoNewWindow -PassThru -Wait
+if (`$Decoder.ExitCode -ne 0) { throw "IntuneWinAppUtilDecoder.exe failed with exit code `$(`$Decoder.ExitCode)." }
+
+    `$DecodedArchive = $DecodedArchiveLiteral
+if (!(Test-Path -LiteralPath `$DecodedArchive -PathType Leaf)) { throw "Decoded archive was not created: `$DecodedArchive" }
+    Rename-Item -LiteralPath `$DecodedArchive -NewName $ZipFilenameLiteral -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($ZipArchiveLiteral, $TempFolderLiteral)
+    Remove-Item -LiteralPath $ZipArchiveLiteral -Force
+
+`$ModulePath = Join-Path `$env:ProgramData 'IntuneAppSandbox\App\Runtime\SandboxOperations.psm1'
+`$SessionPath = Join-Path `$env:ProgramData 'IntuneAppSandbox\State\Session.json'
+if (`$CompanionReady) {
+    Import-Module -Name `$ModulePath -Force
+    `$Session = Read-SandboxJson `$SessionPath
+    `$SetupPath = Resolve-SandboxPath `$Session.DecodedRoot $SetupFilenameLiteral
+} else {
+    `$SetupPath = Join-Path $TempFolderLiteral $SetupFilenameLiteral
+}
+if (!(Test-Path -LiteralPath `$SetupPath -PathType Leaf)) {
+    throw "Decoded setup entry point not found: `$SetupPath"
+}
+    if (`$CompanionReady) {
+        `$Session.Stage = 'Scheduling'
+        Write-SandboxJson `$SessionPath `$Session
+        `$null = Start-SandboxOperation -Action Install -Source Decoded -Initial
+        New-ToastNotification -XmlPath $ToastXmlLiteral -Title $ToastTitleLiteral -Body 'Companion is ready; initial installation is running'
+    } else {
+        `$TaskRunnerPath = $FallbackRunnerPathLiteral
+        Set-Content -LiteralPath `$TaskRunnerPath -Value $FallbackRunnerContentLiteral -Encoding UTF8 -Force
+        `$TaskActionArgument = '-NoProfile -ExecutionPolicy Bypass -File "' + `$TaskRunnerPath + '"'
+        `$TaskAction = New-ScheduledTaskAction -Execute $FallbackPowerShellLiteral -Argument `$TaskActionArgument
+        `$TaskTrigger = New-ScheduledTaskTrigger -Once -At `$(Get-Date).AddSeconds(10)
+        `$TaskPrincipal = if ('$ScheduledTaskUser' -eq 'SYSTEM') {
+            New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount
+        } else {
+            New-ScheduledTaskPrincipal -UserId 'WDAGUtilityAccount' -LogonType Interactive
+        }
+        `$TaskSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromHours(1)) -AllowStartIfOnBatteries
+        Register-ScheduledTask -TaskName 'Install App' -Action `$TaskAction -Trigger `$TaskTrigger -Principal `$TaskPrincipal -Settings `$TaskSettings -Force | Out-Null
+        Start-ScheduledTask -TaskName 'Install App'
+        New-ToastNotification -XmlPath $ToastXmlLiteral -Title $ToastTitleLiteral -Body 'Companion unavailable; continuing with the initial installation'
+    }
+"@
+    return $GeneratedScript
 }

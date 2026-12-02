@@ -19,10 +19,12 @@ function New-PreLogonScriptContent {
         [string]$PackageFolderName
     )
 
+    $scriptPath = "$SandboxDesktopPath\bin\${PackageFolderName}_LogonCommand.ps1".Replace("'","''")
+    $toastPath = "$SandboxDesktopPath\bin\New-ToastNotification.ps1".Replace("'","''")
     @"
 Set-ExecutionPolicy Bypass -Force;
 new-item `$PSHOME\Profile.ps1;
-Set-Content -Path `$PSHOME\Profile.ps1 -Value '. $SandboxDesktopPath\bin\New-ToastNotification.ps1';
-powershell -file '$SandboxDesktopPath\bin\${PackageFolderName}_LogonCommand.ps1'
+Set-Content -Path `$PSHOME\Profile.ps1 -Value '. $toastPath';
+powershell -file '$scriptPath'
 "@
 }

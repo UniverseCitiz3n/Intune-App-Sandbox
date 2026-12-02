@@ -8,7 +8,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Install Pester compatible with Windows PowerShell 5.1
-      shell: pwsh
+      shell: powershell
       run: |
         Install-Module Pester -RequiredVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
     - name: Run unit tests with Windows PowerShell 5.1
@@ -65,3 +65,4 @@ jobs:
             throw "There were $($errors.Count) ScriptAnalyzer errors and $($warnings.Count) warnings."
         }
         Write-Output "There were 0 ScriptAnalyzer errors and $($warnings.Count) warnings."
+

@@ -25,6 +25,30 @@ Describe "CHECK CONFIGURATION FILES ARE PRESENT" {
 	}
 }
 
+Describe "HOST CONFIGURATION STAGING" {
+	It "preserves and refreshes the guest payload layout without replacing the packer" {
+		$module = Import-Module (Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Intune-App-Sandbox.psd1') -Force -PassThru
+		$source = Join-Path $TestDrive 'Configuration'
+		$bin = Join-Path $TestDrive 'bin'
+		Copy-Item -LiteralPath (Join-Path $module.ModuleBase 'Configuration') -Destination $source -Recurse
+		$null = New-Item -Path $bin -ItemType Directory
+		Set-Content -LiteralPath (Join-Path $source 'IntuneWinAppUtil.exe') -Value 'excluded'
+		Set-Content -LiteralPath (Join-Path $bin 'IntuneWinAppUtil.exe') -Value 'downloaded'
+
+		& $module { Copy-SandboxConfiguration @args } $source $bin
+		foreach ($relative in 'Companion\Start-Companion.ps1','Companion\MainWindow.xaml',
+			'Runtime\SandboxOperations.psm1','Runtime\Invoke-SandboxOperation.ps1','Initialize-SandboxCompanion.ps1') {
+			Test-Path -LiteralPath (Join-Path $bin $relative) -PathType Leaf | Should -Be $true
+		}
+
+		$launcher = 'Companion\Start-Companion.ps1'
+		Set-Content -LiteralPath (Join-Path $bin $launcher) -Value 'stale'
+		& $module { Copy-SandboxConfiguration @args } $source $bin
+		(Get-FileHash -LiteralPath (Join-Path $bin $launcher)).Hash | Should -Be (Get-FileHash -LiteralPath (Join-Path $source $launcher)).Hash
+		Get-Content -LiteralPath (Join-Path $bin 'IntuneWinAppUtil.exe') | Should -Be 'downloaded'
+	}
+}
+
 Describe "GENERATED SANDBOX LOGON SCRIPT" {
 	BeforeAll {
 		. (Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\New-LogonScriptContent.ps1')
@@ -136,6 +160,17 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		{ Resolve-SandboxPath -Root $FixtureRoot -RelativePath 'Install-App.ps1:stream' } | Should -Throw
 		{ Resolve-SandboxOperation -Session $FixtureSession -Action Install -Source Decoded -Parameters ([pscustomobject]@{ Values = @{ Nested = 'value' } }) } | Should -Throw
 		{ Resolve-SandboxOperation -Session $FixtureSession -Action Install -Source Original } | Should -Throw
+	}
+
+	It "rejects junctions while allowing ordinary package paths" {
+		$target = Join-Path $TestDrive 'JunctionTarget'
+		$null = New-Item -Path (Join-Path $target 'Nested') -ItemType Directory -Force
+		$null = New-Item -Path (Join-Path $target 'Install-App.ps1') -ItemType File -Force
+		$null = New-Item -Path (Join-Path $target 'Linked') -ItemType Junction -Value (Join-Path $target 'Nested')
+
+		Resolve-SandboxPath -Root $target -RelativePath 'Nested\Install-App.ps1' | Should -Be (Join-Path $target 'Nested\Install-App.ps1')
+		{ Resolve-SandboxPath -Root $target -RelativePath 'Linked\Install-App.ps1' } | Should -Throw '*junctions*'
+		{ Resolve-SandboxPath -Root (Join-Path $target 'Linked') -RelativePath 'Install-App.ps1' } | Should -Throw '*junctions*'
 	}
 
 	It "requires a selected package-local PowerShell script for standard uninstall" {

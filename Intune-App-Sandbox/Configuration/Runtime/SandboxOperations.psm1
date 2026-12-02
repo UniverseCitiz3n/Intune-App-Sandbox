@@ -23,6 +23,35 @@ function Read-SandboxJson($Path) {
     $json | ConvertFrom-Json -ErrorAction Stop
 }
 
+if (!('IntuneAppSandbox.ReparseTag' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace IntuneAppSandbox {
+    public static class ReparseTag {
+        [StructLayout(LayoutKind.Sequential)]
+        struct AttributeTagInfo { public uint Attributes, Tag; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, out AttributeTagInfo info, uint size);
+        // Opens the entry itself (no link traversal or placeholder hydration) and returns its reparse tag, or 0.
+        public static uint Get(string path) {
+            using (SafeFileHandle handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (handle.IsInvalid) { throw new System.ComponentModel.Win32Exception(); }
+                AttributeTagInfo info;
+                if (!GetFileInformationByHandleEx(handle, 9, out info, (uint)Marshal.SizeOf(typeof(AttributeTagInfo)))) {
+                    throw new System.ComponentModel.Win32Exception();
+                }
+                return (info.Attributes & 0x400) != 0 ? info.Tag : 0;
+            }
+        }
+    }
+}
+'@
+}
+
 function Resolve-SandboxPath([string]$Root, [string]$RelativePath) {
     if ($Root -notmatch '^[A-Za-z]:\\' -or [string]::IsNullOrWhiteSpace($RelativePath) -or
         $RelativePath -match '[:/*?"<>|\x00-\x1f]' -or
@@ -31,10 +60,11 @@ function Resolve-SandboxPath([string]$Root, [string]$RelativePath) {
     }
     if ($RelativePath.StartsWith('\') -or $RelativePath.Contains('\\')) { throw "Invalid path: '$RelativePath'." }
     $path = [IO.Path]::GetFullPath([IO.Path]::Combine($Root, $RelativePath))
-    for ($cursor = $path; $cursor; $cursor = [IO.Path]::GetDirectoryName($cursor)) {
-        if ((Test-Path -LiteralPath $cursor) -and
-            ((Get-Item -LiteralPath $cursor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "Reparse points are not supported: '$cursor'."
+    # Windows Sandbox projects mapped folders as Cloud Files placeholders; only redirecting
+    # (name-surrogate) reparse points such as symlinks, junctions and mount points are rejected.
+    for ($cursor = $path; $cursor -and $cursor.Length -gt 3; $cursor = [IO.Path]::GetDirectoryName($cursor)) {
+        if ((Test-Path -LiteralPath $cursor) -and ([IntuneAppSandbox.ReparseTag]::Get($cursor) -band 0x20000000)) {
+            throw "Symbolic links, junctions and mount points are not supported: '$cursor'."
         }
     }
     $path

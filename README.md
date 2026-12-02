@@ -62,6 +62,8 @@ Update-Module -Name Intune-App-Sandbox
 Update-SandboxShell
 ```
 
+If provisioning reports `Required Companion file is missing: Companion\Start-Companion.ps1`, check `C:\SandboxEnvironment\bin` on the host. The launcher belongs under `Companion` and the worker under `Runtime`, not directly in `bin`. From an elevated PowerShell session, run `Update-SandboxShell` with the corrected module loaded, then start a fresh Sandbox. No package rebuild is needed.
+
 ## 📖 Usage
 
 ### Packaging a Script

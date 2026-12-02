@@ -41,11 +41,12 @@ try {
     $controls = @{}
     foreach ($name in @('PackageName','SessionStatus','SourceMode','OriginalWarning','InstallButton',
             'UninstallButton','CancelButton','Outcome','LogOutput','OpenTempButton','OpenImeButton',
-            'OpenPsadtButton','OpenRunButton')) {
+            'OpenPsadtButton','OpenRunButton','ClearLogsButton','ReloadLogsButton')) {
         $controls[$name] = $window.FindName($name)
         if (!$controls[$name]) { throw "Required Companion control is missing: $name" }
     }
-    $state = @{ Session = $session; ActiveId = $null; Busy = $false; Preview = $Preview.IsPresent }
+    $state = @{ Session = $session; ActiveId = $null; Busy = $false; Preview = $Preview.IsPresent
+        LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{} }
     $controls.PackageName.Text = "Intune App Sandbox - $($session.PackageFolder)"
     $controls.SessionStatus.Text = "Context: $($session.Identity)    Status: $($session.Stage)"
     if ($Preview) {
@@ -54,7 +55,7 @@ try {
         $controls.SourceMode.IsEnabled = $false
         $controls.SessionStatus.Text += '    Preview only - execution disabled'
         $controls.LogOutput.Text = 'Host preview: package execution and source browsing are disabled.'
-        foreach ($name in @('OpenTempButton','OpenImeButton','OpenPsadtButton','OpenRunButton')) {
+        foreach ($name in @('OpenTempButton','OpenImeButton','OpenPsadtButton','OpenRunButton','ClearLogsButton','ReloadLogsButton')) {
             $controls[$name].IsEnabled = $false
         }
     }
@@ -87,6 +88,39 @@ try {
         }
     }.GetNewClosure()
 
+    $setLogOutput = {
+        param([string]$Text)
+        if ($controls.LogOutput.Text -ceq $Text) { return }
+        $scrollOffset = $controls.LogOutput.VerticalOffset
+        $isAtBottom = $controls.LogOutput.ExtentHeight - $controls.LogOutput.ViewportHeight - $scrollOffset -le 1
+        $controls.LogOutput.Text = $Text
+        $controls.LogOutput.UpdateLayout()
+        if ($isAtBottom) { $controls.LogOutput.ScrollToEnd() }
+        else { $controls.LogOutput.ScrollToVerticalOffset($scrollOffset) }
+    }.GetNewClosure()
+
+    $updateLogs = {
+        $parts = @()
+        foreach ($runId in $state.LogRuns) {
+            $runDir = Get-SandboxRunPath $runId
+            foreach ($file in @('stdout.log','stderr.log')) {
+                $path = Join-Path $runDir $file
+                $content = if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    [string](Get-Content -LiteralPath $path -Raw -ErrorAction Stop)
+                } else { '' }
+                $state.LogContents[$path] = $content
+                $cleared = $state.ClearedLogs[$path]
+                if ($cleared -and $content.StartsWith($cleared,[StringComparison]::Ordinal)) {
+                    $content = $content.Substring($cleared.Length)
+                }
+                if ($content) {
+                    $parts += "[$runId $file]`r`n" + $content.TrimEnd("`r","`n")
+                }
+            }
+        }
+        & $setLogOutput ($parts -join [Environment]::NewLine)
+    }.GetNewClosure()
+
     $refresh = {
         if ($state.Preview) { return }
         $state.Session = Get-SandboxSession
@@ -107,19 +141,7 @@ try {
                 if ($result.InventoryExportError) { $controls.Outcome.Text += "    Inventory export failed: $($result.InventoryExportError)" }
             } elseif ($result.Error) { $controls.Outcome.Text = "$($result.Stage): $($result.Error)" }
             if ($result.Stage -in 'Interrupted','Unknown') { $state.Session.Stage = $result.Stage }
-            $runDir = Get-SandboxRunPath $state.ActiveId
-            $text = @()
-            foreach ($file in @('stdout.log','stderr.log')) {
-                $path = Join-Path $runDir $file
-                if (Test-Path -LiteralPath $path) {
-                    if ($file -eq 'stderr.log') { $text += '[stderr]' }
-                    $text += Get-Content -LiteralPath $path -Tail 1000 -ErrorAction SilentlyContinue
-                }
-            }
-            if ($text.Count) {
-                $controls.LogOutput.Text = $text -join [Environment]::NewLine
-                $controls.LogOutput.ScrollToEnd()
-            }
+            if (!$state.LogRuns.Contains($state.ActiveId)) { [void]$state.LogRuns.Add($state.ActiveId) }
             $state.Busy = $result.Stage -in 'Scheduled','Running'
             $controls.CancelButton.IsEnabled = $state.Busy
         } else {
@@ -136,21 +158,34 @@ try {
                         if ($result.InventoryError) { $controls.Outcome.Text += "    Inventory unavailable: $($result.InventoryError)" }
                         if ($result.InventoryExportError) { $controls.Outcome.Text += "    Inventory export failed: $($result.InventoryExportError)" }
                     } elseif ($result.Error) { $controls.Outcome.Text = "$($result.Stage): $($result.Error)" }
-                    $lastRunDir = Split-Path $lastRun
-                    $text = @()
-                    foreach ($file in @('stdout.log','stderr.log')) {
-                        $path = Join-Path $lastRunDir $file
-                        if (Test-Path -LiteralPath $path) {
-                            if ($file -eq 'stderr.log') { $text += '[stderr]' }
-                            $text += Get-Content -LiteralPath $path -Tail 1000 -ErrorAction SilentlyContinue
-                        }
-                    }
-                    $controls.LogOutput.Text = $text -join [Environment]::NewLine
+                    $lastRunId = [guid]$state.Session.LastRunId
+                    if (!$state.LogRuns.Contains($lastRunId)) { [void]$state.LogRuns.Add($lastRunId) }
                 }
             }
         }
+        & $updateLogs
         & $updateAvailability
     }.GetNewClosure()
+
+    $clearLogs = {
+        & $updateLogs
+        $state.ClearedLogs = $state.LogContents.Clone()
+        & $setLogOutput ''
+    }.GetNewClosure()
+    $reloadLogs = {
+        $state.ClearedLogs = @{}
+        & $updateLogs
+    }.GetNewClosure()
+    $clearLogsHandler = [Windows.RoutedEventHandler]{
+        try { & $clearLogs } catch { $controls.Outcome.Text = "Could not clear live logs: $($_.Exception.Message)" }
+    }.GetNewClosure()
+    $controls.ClearLogsButton.add_Click($clearLogsHandler)
+    [void]$handlers.Add(@($controls.ClearLogsButton,'Click',$clearLogsHandler))
+    $reloadLogsHandler = [Windows.RoutedEventHandler]{
+        try { & $reloadLogs } catch { $controls.Outcome.Text = "Could not reload logs: $($_.Exception.Message)" }
+    }.GetNewClosure()
+    $controls.ReloadLogsButton.add_Click($reloadLogsHandler)
+    [void]$handlers.Add(@($controls.ReloadLogsButton,'Click',$reloadLogsHandler))
 
     $sourceHandler = [Windows.Controls.SelectionChangedEventHandler]{
         $controls.OriginalWarning.Visibility = if ($controls.SourceMode.SelectedIndex -eq 1) { 'Visible' } else { 'Collapsed' }

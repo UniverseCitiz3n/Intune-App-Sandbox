@@ -33,6 +33,7 @@ function New-LogonScriptContent {
         $FallbackEntryPathLiteral = & $Quote "$SandboxTempFolder\$FileNameRun"
         $FallbackResultPathLiteral = & $Quote "$SandboxDesktopPath\$PackageFolderName"
         $FallbackPowerShellLiteral = & $Quote "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $CompanionLauncherLiteral = & $Quote "$env:ProgramData\IntuneAppSandbox\App\Companion\Start-Companion.ps1"
         $ScheduledTaskUser = if ($Params.RunAsUser) { 'WDAGUtilityAccount' } else { 'SYSTEM' }
         $UseExecutableLiteral = if ($FileNameRun -eq 'Deploy-Application.exe') { '$true' } else { '$false' }
         $FallbackRunnerContent = @"
@@ -108,6 +109,9 @@ if (!(Test-Path -LiteralPath `$SetupPath -PathType Leaf)) {
         `$Session.Stage = 'Scheduling'
         Write-SandboxJson `$SessionPath `$Session
         `$null = Start-SandboxOperation -Action Install -Source Decoded -Initial
+        `$CompanionLauncher = $CompanionLauncherLiteral
+        `$CompanionArguments = '-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "' + `$CompanionLauncher + '" -SessionPath "' + `$SessionPath + '"'
+        Start-Process -FilePath $FallbackPowerShellLiteral -ArgumentList `$CompanionArguments -WindowStyle Hidden -ErrorAction Stop
         New-ToastNotification -XmlPath $ToastXmlLiteral -Title $ToastTitleLiteral -Body 'Companion is ready; initial installation is running'
     } else {
         `$TaskRunnerPath = $FallbackRunnerPathLiteral

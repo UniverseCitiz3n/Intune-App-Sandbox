@@ -86,8 +86,8 @@ If provisioning reports `Required Companion file is missing: Companion\Start-Com
 
 1. Right-click the `.intunewin` file → **Run test in Sandbox (SYSTEM)** or **Run test in Sandbox (User)**
 
-2. Windows Sandbox decodes the package, performs the initial installation, and adds **Intune App Sandbox** to the guest desktop
-3. Open the desktop companion to repeat an installation or run an uninstall
+2. Windows Sandbox decodes the package, provisions the Companion, and starts the initial installation
+3. The Companion opens automatically while the initial installation runs; use it to inspect live logs, repeat an installation, or run an uninstall
 
 Extraction uses .NET's built-in ZIP support. You do not need to install the `Expand-Archive` cmdlet in the Sandbox.
 
@@ -95,7 +95,9 @@ The companion can run from **decoded files in `C:\Temp`** or from the **original
 
 For standard packages, uninstall requires you to select a package-local `.ps1` uninstall script. PSADT v3/v4 uninstall is offered only when the detected toolkit entry point declares its `DeploymentType` parameter. Registry `UninstallString` values are inventory data only and are never run automatically.
 
-Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported to `IntuneAppSandboxResults\<session>\<run>` under the mapped package folder. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
+Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported to `IntuneAppSandboxResults\<session>\<run>` under the mapped package folder. The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
+
+The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
 
 The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation is not rollback; an interrupted run requires a fresh Sandbox before another test.
 

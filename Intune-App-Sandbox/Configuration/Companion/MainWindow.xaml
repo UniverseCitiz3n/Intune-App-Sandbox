@@ -28,9 +28,18 @@
               AutomationProperties.AutomationId="CancelButton"/>
     </WrapPanel>
     <TextBlock x:Name="Outcome" Grid.Row="4" Margin="0,0,0,8" FontWeight="SemiBold" AutomationProperties.AutomationId="ExitCode"/>
-    <TextBox x:Name="LogOutput" Grid.Row="5" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="Consolas"
-             AutomationProperties.AutomationId="LogOutput"/>
+    <Grid Grid.Row="5">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <WrapPanel Margin="0,0,0,8">
+        <Button x:Name="ClearLogsButton" Content="Clear live view" Padding="12,7" Margin="0,0,8,0"
+                AutomationProperties.AutomationId="ClearLogsButton"/>
+        <Button x:Name="ReloadLogsButton" Content="Reload logs" Padding="12,7"
+                AutomationProperties.AutomationId="ReloadLogsButton"/>
+      </WrapPanel>
+      <TextBox x:Name="LogOutput" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="Consolas"
+               AutomationProperties.AutomationId="LogOutput"/>
+    </Grid>
     <WrapPanel Grid.Row="6" Margin="0,14,0,0">
       <Button x:Name="OpenTempButton" Content="Open C:\Temp" Padding="12,7" Margin="0,0,8,0"/>
       <Button x:Name="OpenImeButton" Content="Open IME logs" Padding="12,7" Margin="0,0,8,0"/>

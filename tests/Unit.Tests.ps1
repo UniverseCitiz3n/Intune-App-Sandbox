@@ -72,6 +72,8 @@ Describe "GENERATED SANDBOX LOGON SCRIPT" {
 		$ScriptContent | Should -Match 'IntuneWinAppUtilDecoder\.exe failed'
 		$ScriptContent | Should -Match 'ZipFile\]::ExtractToDirectory'
 		$ScriptContent | Should -Match 'Start-SandboxOperation -Action Install -Source Decoded -Initial'
+		$ScriptContent | Should -Match 'Start-Companion\.ps1'
+		$ScriptContent | Should -Match 'Start-Process -FilePath .*CompanionArguments -WindowStyle Hidden'
 		$ScriptContent | Should -Match 'Initialize-SandboxCompanion\.ps1'
 	}
 
@@ -210,6 +212,75 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		$document.Window.GetAttribute('x:Class') | Should -Be ''
 		$document.OuterXml | Should -Match 'AutomationId="InstallButton"'
 		$document.OuterXml | Should -Match 'AutomationId="UninstallButton"'
+		$document.OuterXml | Should -Match 'TextWrapping="Wrap"'
+		$document.OuterXml | Should -Match 'HorizontalScrollBarVisibility="Disabled"'
+	}
+
+	It "keeps run logs across actions and clears or reloads only the live view" {
+		$launcher = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Companion\Start-Companion.ps1'
+		$tokens = $null
+		$errors = $null
+		$ast = [System.Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$tokens, [ref]$errors)
+		$errors | Should -BeNullOrEmpty
+		$first = [guid]::NewGuid()
+		$second = [guid]::NewGuid()
+		$firstDir = Join-Path $TestDrive $first.ToString()
+		$secondDir = Join-Path $TestDrive $second.ToString()
+		$null = New-Item -ItemType Directory -Path $firstDir, $secondDir
+		$firstLog = Join-Path $firstDir 'stdout.log'
+		$secondLog = Join-Path $secondDir 'stderr.log'
+		[IO.File]::WriteAllText($firstLog, "install line`r`n")
+		$runtimeModule = Get-Module SandboxOperations
+		$originalRuns = & $runtimeModule { $script:Runs }
+		& $runtimeModule { param($root) $script:Runs = $root } $TestDrive
+		$state = @{ LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{}; Output = '' }
+		$setLogOutput = { param([string]$Text) $state.Output = $Text }.GetNewClosure()
+		foreach ($name in 'updateLogs','clearLogs','reloadLogs') {
+			$assignment = $ast.Find({
+				param($node)
+				$node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+					$node.Left.Extent.Text -eq "`$$name"
+			}, $true)
+			Invoke-Expression $assignment.Extent.Text
+		}
+
+		try {
+			[void]$state.LogRuns.Add($first)
+			& $updateLogs
+			$state.Output | Should -Match 'install line'
+			[void]$state.LogRuns.Add($second)
+			[IO.File]::WriteAllText($secondLog, "uninstall error`r`n")
+			& $updateLogs
+			$state.Output | Should -Match 'install line'
+			$state.Output | Should -Match 'uninstall error'
+			$state.Output | Should -Match 'stderr\.log'
+
+			& $clearLogs
+			& $updateLogs
+			$state.Output | Should -Be ''
+			[IO.File]::AppendAllText($secondLog, "new error`r`n")
+			& $updateLogs
+			$state.Output | Should -Match 'new error'
+			$state.Output | Should -Not -Match 'uninstall error'
+			$third = [guid]::NewGuid()
+			$thirdDir = Join-Path $TestDrive $third.ToString()
+			$null = New-Item -ItemType Directory -Path $thirdDir
+			[IO.File]::WriteAllText((Join-Path $thirdDir 'stdout.log'), "next install`r`n")
+			[void]$state.LogRuns.Add($third)
+			& $updateLogs
+			$state.Output | Should -Match 'new error'
+			$state.Output | Should -Match 'next install'
+			$state.Output | Should -Not -Match 'install line'
+			& $reloadLogs
+			$state.Output | Should -Match 'install line'
+			$state.Output | Should -Match 'uninstall error'
+			$state.Output | Should -Match 'new error'
+			$state.Output | Should -Match 'next install'
+			[IO.File]::ReadAllText($firstLog) | Should -Be "install line`r`n"
+			[IO.File]::ReadAllText($secondLog) | Should -Be "uninstall error`r`nnew error`r`n"
+		} finally {
+			& $runtimeModule { param($root) $script:Runs = $root } $originalRuns
+		}
 	}
 }
 

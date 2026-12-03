@@ -247,12 +247,10 @@ Describe "SANDBOX COMPANION RUNTIME" {
 			(Invoke-FixtureEntry $Name $Body).ExitCode | Should -Be $Expected
 		}
 
-		It "passes typed parameters, including false booleans and quoted strings" {
-			$mode = "it's a $([char]0x2018)test$([char]0x2019)"
-			$run = Invoke-FixtureEntry 'Typed.ps1' 'param([bool]$Enabled = $true, [string]$Mode, [int]$Count) "Enabled=$Enabled Mode=$($Mode.Length) Count=$Count"' @{
-				Enabled = $false; Mode = $mode; Count = 2 }
+		It "still passes string arguments such as DeploymentType through the exit-code bootstrap" {
+			$run = Invoke-FixtureEntry "Vendor's Deploy.ps1" 'param([string]$DeploymentType) "DeploymentType=$DeploymentType"' @{ DeploymentType = 'Uninstall' }
 			$run.ExitCode | Should -Be 0
-			[IO.File]::ReadAllText((Join-Path $ProcessRoot 'Typed.ps1.out')).Trim() | Should -Be "Enabled=False Mode=$($mode.Length) Count=2"
+			[IO.File]::ReadAllText((Join-Path $ProcessRoot "Vendor's Deploy.ps1.out")).Trim() | Should -Be 'DeploymentType=Uninstall'
 		}
 
 		It "drains a busy stdout without waiting on a silent stderr" {

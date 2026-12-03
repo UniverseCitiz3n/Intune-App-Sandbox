@@ -147,6 +147,7 @@ function ConvertTo-WindowsArgument([string]$Value) {
 }
 
 function ConvertTo-SandboxLiteral($Value) {
+    # Required by the splat: the generic cast below would turn [bool]'False' into $true.
     if ($Value -is [bool]) { if ($Value) { return '$true' } else { return '$false' } }
     if ($Value -is [string]) { return "'" + ($Value -replace "['\u2018\u2019\u201A\u201B]", '$0$0') + "'" }
     "[$($Value.GetType().FullName)]" + (ConvertTo-SandboxLiteral ([Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture)))

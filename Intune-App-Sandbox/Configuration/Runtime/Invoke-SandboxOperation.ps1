@@ -16,6 +16,8 @@ $operation = $null
 $exitCode = $null
 $failure = $null
 $cancelled = $false
+$interrupted = $false
+$cleanupUncertain = $false
 $inventoryError = $null
 
 try {
@@ -38,13 +40,16 @@ try {
         -WorkingDirectory $operation.Root -StdoutPath "$runDir\stdout.log" -StderrPath "$runDir\stderr.log" `
         -StopPath "$runDir\stop.request"
     $cancelled = $run.Cancelled
+    $interrupted = $run.Interrupted
+    $cleanupUncertain = $run.CleanupUncertain
+    $failure = $run.Error
     $exitCode = $run.ExitCode
 } catch {
     $failure = $_.Exception.ToString()
     [IO.File]::AppendAllText("$runDir\stderr.log", "$failure`r`n", [Text.UTF8Encoding]::new($true))
 } finally {
     if (!$failure -and !$cancelled -and $null -eq $exitCode) { $failure = 'Worker ended without an exit code.' }
-    $stage = if ($cancelled) { 'Interrupted' } elseif ($failure -or $exitCode -ne 0) { 'Failed' } else { 'Completed' }
+    $stage = if ($cancelled -or $interrupted) { 'Interrupted' } elseif ($failure -or $exitCode -ne 0) { 'Failed' } else { 'Completed' }
     if ($cancelled -and !$failure) {
         $failure = 'The worker was stopped. Package changes are not rolled back; start a fresh Sandbox before another test.'
     }
@@ -63,7 +68,7 @@ try {
         Action = $request.Action; Source = $request.Source; Entry = $operation.Entry
         WorkingDirectory = $operation.Root
         Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        Stage = $stage; ExitCode = $exitCode; Error = $failure; Cancelled = $cancelled
+        Stage = $stage; ExitCode = $exitCode; Error = $failure; Cancelled = $cancelled; CleanupUncertain = $cleanupUncertain
         Inventory = if (!$inventoryError) { Join-Path $runDir 'detection.csv' } else { $null }
         InventoryError = $inventoryError
         Started = if (Test-Path "$runDir\status.json") { (Read-SandboxJson "$runDir\status.json").Started } else { $null }
@@ -101,8 +106,8 @@ try {
             Write-SandboxJson "$runDir\result.json" $result
         }
     }
-    $session.Stage = if ($cancelled) { 'Interrupted' } else { 'Ready' }
+    $session.Stage = if ($cancelled -or $interrupted) { 'Interrupted' } else { 'Ready' }
     $session.LastRunId = $RunId.ToString()
     Write-SandboxJson (Join-Path $env:ProgramData 'IntuneAppSandbox\State\Session.json') $session
-    [IO.File]::Delete((Join-Path $env:ProgramData 'IntuneAppSandbox\Runs\Active.json'))
+    if (!$cleanupUncertain) { [IO.File]::Delete((Join-Path $env:ProgramData 'IntuneAppSandbox\Runs\Active.json')) }
 }

@@ -186,25 +186,55 @@ exit 1
 
 function Stop-SandboxProcessTree {
     param([Parameter(Mandatory)][int]$ProcessId, [Parameter(Mandatory)][datetime]$StartTime)
-    $earliest = $StartTime.AddSeconds(-1)
-    for ($pass = 0; $pass -lt 3; $pass++) {
-        $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop)
-        $tree = [Collections.Generic.List[int]]::new()
-        $root = $processes | Where-Object { $_.ProcessId -eq $ProcessId -and $_.CreationDate -ge $earliest }
-        $tree.Add($ProcessId)
-        for ($index = 0; $index -lt $tree.Count; $index++) {
-            foreach ($candidate in $processes) {
-                if ($candidate.ParentProcessId -eq $tree[$index] -and $candidate.CreationDate -ge $earliest -and
-                    !$tree.Contains([int]$candidate.ProcessId)) {
-                    $tree.Add([int]$candidate.ProcessId)
-                }
+    $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop)
+    $root = $processes | Where-Object {
+        $_.ProcessId -eq $ProcessId -and
+        [Math]::Abs(($_.CreationDate.ToUniversalTime() - $StartTime.ToUniversalTime()).TotalMilliseconds) -lt 10
+    } | Select-Object -First 1
+    if (!$root) {
+        throw 'The package process exited or its identity changed before its process tree could be stopped.'
+    }
+    $tree = [Collections.Generic.List[object]]::new()
+    $tree.Add($root)
+    for ($index = 0; $index -lt $tree.Count; $index++) {
+        foreach ($candidate in $processes) {
+            if ($candidate.ParentProcessId -eq $tree[$index].ProcessId -and
+                $candidate.CreationDate -ge $tree[$index].CreationDate -and
+                !@($tree | Where-Object ProcessId -eq $candidate.ProcessId).Count) {
+                $tree.Add($candidate)
             }
         }
-        # An exited root's PID may be reused; only its recorded descendants are still ours.
-        if (!$root) { [void]$tree.Remove($ProcessId) }
-        if (!$tree.Count) { return }
-        foreach ($id in $tree) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-        Start-Sleep -Milliseconds 200
+    }
+    $handles = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($item in $tree) {
+            try { $target = [Diagnostics.Process]::GetProcessById([int]$item.ProcessId) }
+            catch [ArgumentException] {
+                if ($item.ProcessId -eq $ProcessId) { throw 'The package process exited before its tree could be stopped.' }
+                continue
+            }
+            try {
+                if ([Math]::Abs(($target.StartTime.ToUniversalTime() - $item.CreationDate.ToUniversalTime()).TotalMilliseconds) -ge 10) {
+                    $target.Dispose()
+                    if ($item.ProcessId -eq $ProcessId) { throw 'The package process identity changed before it could be stopped.' }
+                    continue
+                }
+                # Bind to this process before it can exit and its PID be reused.
+                $null = $target.Handle
+                $handles.Add($target)
+            } catch {
+                $target.Dispose()
+                throw
+            }
+        }
+        foreach ($target in $handles) {
+            if (!$target.HasExited) { $target.Kill() }
+        }
+        foreach ($target in $handles) {
+            if (!$target.WaitForExit(5000)) { throw "Process $($target.Id) did not exit after termination." }
+        }
+    } finally {
+        foreach ($target in $handles) { $target.Dispose() }
     }
 }
 
@@ -223,9 +253,9 @@ function Invoke-SandboxProcess {
     $info.RedirectStandardError = $true
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $info
-    $result = [pscustomobject]@{ ExitCode = $null; Cancelled = $false; OutputDetached = $false }
+    $result = [pscustomobject]@{ ExitCode = $null; Cancelled = $false; Interrupted = $false
+        CleanupUncertain = $false; Error = $null; OutputDetached = $false }
     $started = $false
-    $finished = $false
     $stdout = $null
     $stderr = $null
     try {
@@ -244,11 +274,13 @@ function Invoke-SandboxProcess {
             if ($pending.Count) { [void][Threading.Tasks.Task]::WaitAny($pending, 100) } else { [void]$process.WaitForExit(100) }
             foreach ($stream in $streams) {
                 $wrote = $false
-                while ($stream.Task -and $stream.Task.IsCompleted) {
+                $lines = 0
+                while ($stream.Task -and $stream.Task.IsCompleted -and $lines -lt 128) {
                     $line = $stream.Task.GetAwaiter().GetResult()
                     if ($null -eq $line) { $stream.Task = $null; continue }
                     $stream.Writer.WriteLine($line)
                     $wrote = $true
+                    $lines++
                     $stream.Task = $stream.Reader.ReadLineAsync()
                 }
                 if ($wrote) { $stream.Writer.Flush() }
@@ -257,9 +289,10 @@ function Invoke-SandboxProcess {
                 $result.Cancelled = $true
                 try { Stop-SandboxProcessTree $process.Id $startTime }
                 catch {
-                    $stopError = $_.Exception.Message
-                    try { $process.Kill() } catch { Write-Verbose "Package process already exited: $($_.Exception.Message)" }
-                    $stderr.WriteLine("Child processes could not be stopped: $stopError")
+                    $result.CleanupUncertain = $true
+                    $result.Error = "Could not confirm the package process tree stopped: $($_.Exception.Message) Start a fresh Sandbox before another test."
+                    $stderr.WriteLine($result.Error)
+                    break
                 }
             }
             if (!$process.HasExited) { continue }
@@ -272,17 +305,24 @@ function Invoke-SandboxProcess {
                 break
             }
         }
-        $process.WaitForExit()
-        if (!$result.Cancelled) { $result.ExitCode = $process.ExitCode }
-        $finished = $true
+        if (!$result.CleanupUncertain) {
+            $process.WaitForExit()
+            if (!$result.Cancelled) { $result.ExitCode = $process.ExitCode }
+        }
+        $result
+    } catch {
+        if (!$started) { throw }
+        $result.Interrupted = $true
+        $result.Error = "Package execution failed: $($_.Exception.Message) Start a fresh Sandbox before another test."
+        try {
+            if (!$startTime -or $process.HasExited) { throw 'The process tree can no longer be identified.' }
+            Stop-SandboxProcessTree $process.Id $startTime
+        } catch {
+            $result.CleanupUncertain = $true
+            $result.Error += " Could not confirm the process tree stopped: $($_.Exception.Message)"
+        }
         $result
     } finally {
-        if ($started -and !$finished -and !$process.HasExited) {
-            try { Stop-SandboxProcessTree $process.Id $startTime }
-            catch {
-                try { $process.Kill() } catch { Write-Verbose "Package process already exited: $($_.Exception.Message)" }
-            }
-        }
         if ($stdout) { $stdout.Dispose() }
         if ($stderr) { $stderr.Dispose() }
         $process.Dispose()
@@ -388,7 +428,7 @@ function Get-SandboxOperation([guid]$RunId) {
             $session.Stage = if ($result.Stage -eq 'Interrupted') { 'Interrupted' } else { 'Ready' }
             $session.LastRunId = $RunId.ToString()
             Write-SandboxJson $SessionPath $session
-            [IO.File]::Delete($gate)
+            if (!$result.CleanupUncertain) { [IO.File]::Delete($gate) }
         }
         return $result
     }

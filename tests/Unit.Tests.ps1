@@ -265,10 +265,22 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		It "stops the whole process tree when a stop is requested" {
 			$stop = (Join-Path $ProcessRoot 'Tree.ps1.stop').Replace("'", "''")
 			$childPid = (Join-Path $ProcessRoot 'Tree.pid').Replace("'", "''")
+			$grandchildPid = (Join-Path $ProcessRoot 'Tree-grandchild.pid').Replace("'", "''")
+			$childScript = @"
+`$grandchild = Start-Process ping.exe -ArgumentList '-n 60 127.0.0.1' -NoNewWindow -PassThru
+Set-Content -LiteralPath '$grandchildPid' -Value `$grandchild.Id
+`$grandchild.WaitForExit()
+"@
+			$encodedChild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
 			$timer = [Diagnostics.Stopwatch]::StartNew()
 			$run = Invoke-FixtureEntry 'Tree.ps1' @"
-`$child = Start-Process ping.exe -ArgumentList '-n 60 127.0.0.1' -NoNewWindow -PassThru
+`$child = Start-Process powershell.exe -ArgumentList '-NoProfile -EncodedCommand $encodedChild' -NoNewWindow -PassThru
 Set-Content -LiteralPath '$childPid' -Value `$child.Id
+`$deadline = [datetime]::UtcNow.AddSeconds(10)
+while (!(Test-Path -LiteralPath '$grandchildPid')) {
+    if ([datetime]::UtcNow -gt `$deadline) { throw 'Child fixture did not start.' }
+    Start-Sleep -Milliseconds 50
+}
 Set-Content -LiteralPath '$stop' -Value 'stop'
 `$child.WaitForExit()
 "@
@@ -277,6 +289,36 @@ Set-Content -LiteralPath '$stop' -Value 'stop'
 			$run.ExitCode | Should -BeNullOrEmpty
 			$timer.Elapsed.TotalSeconds | Should -BeLessThan 30
 			Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Tree.pid'))) -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+			Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Tree-grandchild.pid'))) -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+		}
+
+		It "does not terminate a process when its recorded start time does not match" {
+			$start = (Get-Process -Id $PID).StartTime.AddMinutes(-1)
+			{ Stop-SandboxProcessTree -ProcessId $PID -StartTime $start } | Should -Throw '*identity changed*'
+		}
+
+		It "reports uncertain cleanup without waiting for a process that could not be stopped" {
+			Mock Stop-SandboxProcessTree -ModuleName SandboxOperations { throw 'access denied' }
+			$stop = (Join-Path $ProcessRoot 'Denied.ps1.stop').Replace("'", "''")
+			$pidPath = Join-Path $ProcessRoot 'Denied.pid'
+			$pidLiteral = $pidPath.Replace("'", "''")
+			try {
+				$timer = [Diagnostics.Stopwatch]::StartNew()
+				$run = Invoke-FixtureEntry 'Denied.ps1' @"
+Set-Content -LiteralPath '$pidLiteral' -Value `$PID
+Set-Content -LiteralPath '$stop' -Value 'stop'
+Start-Sleep -Seconds 60
+"@
+				$timer.Elapsed.TotalSeconds | Should -BeLessThan 30
+				$run.Cancelled | Should -Be $true
+				$run.CleanupUncertain | Should -Be $true
+				$run.Error | Should -Match 'access denied'
+			} finally {
+				if (Test-Path -LiteralPath $pidPath) {
+					$fixture = Get-Process -Id ([int](Get-Content -LiteralPath $pidPath)) -ErrorAction SilentlyContinue
+					if ($fixture) { $fixture.Kill(); $fixture.WaitForExit(); $fixture.Dispose() }
+				}
+			}
 		}
 
 		It "finishes when a launched app keeps the output pipe open after setup exits" {
@@ -293,6 +335,71 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 				Stop-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Detached.pid'))) -Force -ErrorAction SilentlyContinue
 			}
 		}
+	}
+
+	It "keeps the active gate when process termination was uncertain" {
+		$module = Get-Module SandboxOperations
+		$previous = & $module { @($script:Runs, $script:SessionPath) }
+		$runs = Join-Path $TestDrive 'GatedRuns'
+		$id = [guid]::NewGuid()
+		$dir = Join-Path $runs $id.ToString()
+		$null = New-Item -ItemType Directory -Path $dir -Force
+		$sessionPath = Join-Path $TestDrive 'GatedSession.json'
+		Write-SandboxJson $sessionPath @{ Stage = 'Ready'; LastRunId = $null }
+		Write-SandboxJson (Join-Path $runs 'Active.json') $id.ToString()
+		Write-SandboxJson (Join-Path $dir 'result.json') @{ Stage = 'Interrupted'; CleanupUncertain = $true }
+		& $module { param($r, $s) $script:Runs = $r; $script:SessionPath = $s } $runs $sessionPath
+		try {
+			(Get-SandboxOperation $id).Stage | Should -Be 'Interrupted'
+			(Read-SandboxJson $sessionPath).Stage | Should -Be 'Interrupted'
+			Test-Path -LiteralPath (Join-Path $runs 'Active.json') | Should -Be $true
+		} finally {
+			& $module { param($r, $s) $script:Runs = $r; $script:SessionPath = $s } $previous[0] $previous[1]
+		}
+	}
+
+	It "records <Scenario> and preserves the correct session gate" -ForEach @(
+		@{ Scenario = 'entry point resolution failure'; ExpectedStage = 'Failed'; ExpectedSession = 'Ready'; GateExists = $false; Message = 'Entry point not found' }
+		@{ Scenario = 'uncertain process cleanup'; ExpectedStage = 'Interrupted'; ExpectedSession = 'Interrupted'; GateExists = $true; Message = 'access denied' }
+	) {
+		$runId = [guid]::NewGuid()
+		$runDir = Join-Path $TestDrive $runId.ToString()
+		$base = Join-Path $TestDrive 'WorkerProgramData'
+		$runs = Join-Path $base 'IntuneAppSandbox\Runs'
+		$stateDir = Join-Path $base 'IntuneAppSandbox\State'
+		$null = New-Item -ItemType Directory -Path $runDir, $runs, $stateDir -Force
+		$session = [pscustomobject]@{ SessionId = [guid]::NewGuid().ToString(); Stage = 'Ready'
+			OriginalRoot = $TestDrive; LastRunId = $null }
+		Write-SandboxJson (Join-Path $runs 'Active.json') $runId.ToString()
+		Write-SandboxJson (Join-Path $runDir 'request.json') @{
+			SessionId = $session.SessionId; RunId = $runId.ToString(); Action = 'Install'
+			Source = 'Original'; Initial = $false
+		}
+		Write-SandboxJson (Join-Path $runDir 'status.json') @{ Stage = 'Scheduled' }
+		Mock Get-SandboxRunPath { $runDir }
+		Mock Get-SandboxSession { $session }
+		Mock Resolve-SandboxOperation {
+			if ($Scenario -eq 'entry point resolution failure') { throw 'Entry point not found' }
+			[pscustomobject]@{ Entry = 'Install.ps1'; Root = $TestDrive }
+		}
+		Mock New-SandboxEntryCommand { [pscustomobject]@{ FilePath = 'fixture'; ArgumentList = '' } }
+		Mock Invoke-SandboxProcess {
+			[pscustomobject]@{ Cancelled = $true; Interrupted = $false; CleanupUncertain = $true
+				Error = 'access denied'; ExitCode = $null }
+		}
+		Mock Get-ItemProperty { throw 'Inventory unavailable in test' }
+		$workerPath = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Runtime\Invoke-SandboxOperation.ps1'
+		$worker = [IO.File]::ReadAllText($workerPath) -replace "(?m)^Import-Module .*?\r?\n", ''
+		$oldProgramData = $env:ProgramData
+		try {
+			$env:ProgramData = $base
+			& ([scriptblock]::Create($worker)) -RunId $runId
+			$result = Read-SandboxJson (Join-Path $runDir 'result.json')
+			$result.Stage | Should -Be $ExpectedStage
+			$result.Error | Should -Match $Message
+			(Read-SandboxJson (Join-Path $stateDir 'Session.json')).Stage | Should -Be $ExpectedSession
+			Test-Path -LiteralPath (Join-Path $runs 'Active.json') | Should -Be $GateExists
+		} finally { $env:ProgramData = $oldProgramData }
 	}
 
 	It "atomically replaces run records and loads XAML without code-behind" {

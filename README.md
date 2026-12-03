@@ -99,7 +99,7 @@ Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and
 
 The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
 
-The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation is not rollback; an interrupted run requires a fresh Sandbox before another test.
+The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation ends the package process and the processes it started, but it is not rollback; an interrupted run requires a fresh Sandbox before another test.
 
 The VS Code extension can also launch `Invoke-Test.ps1` directly. Its `-PackagePath` parameter and optional `-RunAsUser` switch remain supported.
 
@@ -172,7 +172,7 @@ A `.wsb` file is dynamically generated with:
 
 ### Operation results
 
-Operations use a guest-local worker and retain their raw process exit code, output, error stream, registry inventory snapshot, and timestamps under `C:\ProgramData\IntuneAppSandbox`. Initial-install results also keep the existing numeric `.code` marker and `detection.csv` in the mapped package folder. A zero exit code alone is not proof of successful Intune detection.
+Operations use a guest-local worker and retain their exit code, output, error stream, registry inventory snapshot, and timestamps under `C:\ProgramData\IntuneAppSandbox`. For PowerShell entry points the exit code is the script's explicit `exit` code, otherwise the last native `$LASTEXITCODE`, otherwise 0 or 1 depending on whether the script succeeded. Initial-install results also keep the existing numeric `.code` marker and `detection.csv` in the mapped package folder. A zero exit code alone is not proof of successful Intune detection.
 
 ## 📁 File Structure
 

@@ -47,7 +47,11 @@ function New-LogonScriptContent {
         if (`$UseExecutable) {
             `$Process = Start-Process -FilePath `$RunPath -WorkingDirectory (Split-Path `$RunPath) -PassThru -Wait -ErrorAction Stop
         } else {
-            `$Arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + `$RunPath + '"'
+            `$EntryLiteral = "'" + (`$RunPath -replace "['\u2018\u2019\u201A\u201B]", '`$0`$0') + "'"
+            `$Bootstrap = "try { & `$EntryLiteral; ```$succeeded = ```$? } catch { [Console]::Error.WriteLine((```$_ | Out-String)); exit 1 }``r``n" +
+                'if (`$null -ne `$LASTEXITCODE) { exit `$LASTEXITCODE }; if (`$succeeded) { exit 0 }; exit 1'
+            `$Encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(`$Bootstrap))
+            `$Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + `$Encoded
             `$Process = Start-Process -FilePath `$PowerShellPath -ArgumentList `$Arguments -WorkingDirectory (Split-Path `$RunPath) -PassThru -Wait -ErrorAction Stop
         }
         `$ExitCode = `$Process.ExitCode

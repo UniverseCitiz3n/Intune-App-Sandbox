@@ -46,7 +46,8 @@ try {
         if (!$controls[$name]) { throw "Required Companion control is missing: $name" }
     }
     $state = @{ Session = $session; ActiveId = $null; Busy = $false; Preview = $Preview.IsPresent
-        LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{} }
+        LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{}
+        LogOffsets = @{}; LogDecoders = @{}; CompletedLogs = @{}; LogsDirty = $false }
     $controls.PackageName.Text = "Intune App Sandbox - $($session.PackageFolder)"
     $controls.SessionStatus.Text = "Context: $($session.Identity)    Status: $($session.Stage)"
     if ($Preview) {
@@ -100,19 +101,62 @@ try {
     }.GetNewClosure()
 
     $updateLogs = {
-        $parts = @()
+        $changed = $state.LogsDirty
         foreach ($runId in $state.LogRuns) {
             $runDir = Get-SandboxRunPath $runId
+            # result.json is written after the worker closes its logs, so one more read captures them completely.
+            $complete = [IO.File]::Exists((Join-Path $runDir 'result.json'))
             foreach ($file in @('stdout.log','stderr.log')) {
                 $path = Join-Path $runDir $file
-                $content = if (Test-Path -LiteralPath $path -PathType Leaf) {
-                    [string](Get-Content -LiteralPath $path -Raw -ErrorAction Stop)
-                } else { '' }
-                $state.LogContents[$path] = $content
-                $cleared = $state.ClearedLogs[$path]
-                if ($cleared -and $content.StartsWith($cleared,[StringComparison]::Ordinal)) {
-                    $content = $content.Substring($cleared.Length)
+                if ($state.CompletedLogs.ContainsKey($path)) { continue }
+                if ($null -eq $state.LogContents[$path]) { $state.LogContents[$path] = '' }
+                if ([IO.File]::Exists($path)) {
+                    $stream = [IO.FileStream]::new($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'ReadWrite, Delete')
+                    try {
+                        $offset = [long]$state.LogOffsets[$path]
+                        if ($stream.Length -lt $offset) {
+                            $offset = 0
+                            $state.LogContents[$path] = ''
+                            $state.LogDecoders.Remove($path)
+                            $state.ClearedLogs.Remove($path)
+                            $changed = $true
+                        }
+                        if ($stream.Length -gt $offset) {
+                            $bytes = New-Object byte[] ($stream.Length - $offset)
+                            $stream.Position = $offset
+                            $count = 0
+                            while ($count -lt $bytes.Length) {
+                                $read = $stream.Read($bytes,$count,$bytes.Length - $count)
+                                if (!$read) { break }
+                                $count += $read
+                            }
+                            $start = 0
+                            $decoder = $state.LogDecoders[$path]
+                            if (!$decoder) {
+                                $decoder = [Text.UTF8Encoding]::new($false).GetDecoder()
+                                $state.LogDecoders[$path] = $decoder
+                                if ($count -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $start = 3 }
+                            }
+                            $chars = New-Object char[] ($count - $start + 1)
+                            $decoded = $decoder.GetChars($bytes,$start,$count - $start,$chars,0)
+                            $state.LogContents[$path] += [string]::new($chars,0,$decoded)
+                            $state.LogOffsets[$path] = $offset + $count
+                            $changed = $true
+                        }
+                    } finally { $stream.Dispose() }
                 }
+                if ($complete) { $state.CompletedLogs[$path] = $true }
+            }
+        }
+        if (!$changed) { return }
+        $state.LogsDirty = $false
+        $parts = @()
+        foreach ($runId in $state.LogRuns) {
+            foreach ($file in @('stdout.log','stderr.log')) {
+                $path = Join-Path (Get-SandboxRunPath $runId) $file
+                $content = [string]$state.LogContents[$path]
+                $cleared = [int]$state.ClearedLogs[$path]
+                if ($cleared) { $content = $content.Substring([Math]::Min($cleared,$content.Length)) }
                 if ($content) {
                     $parts += "[$runId $file]`r`n" + $content.TrimEnd("`r","`n")
                 }
@@ -169,11 +213,13 @@ try {
 
     $clearLogs = {
         & $updateLogs
-        $state.ClearedLogs = $state.LogContents.Clone()
+        $state.ClearedLogs = @{}
+        foreach ($path in @($state.LogContents.Keys)) { $state.ClearedLogs[$path] = $state.LogContents[$path].Length }
         & $setLogOutput ''
     }.GetNewClosure()
     $reloadLogs = {
         $state.ClearedLogs = @{}
+        $state.LogsDirty = $true
         & $updateLogs
     }.GetNewClosure()
     $clearLogsHandler = [Windows.RoutedEventHandler]{

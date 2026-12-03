@@ -101,6 +101,29 @@ Describe "GENERATED SANDBOX LOGON SCRIPT" {
 		$ScriptContent | Should -Match 'Start-SandboxOperation -Action Install'
 	}
 
+	It "reports the package's native exit code from the fallback runner" {
+		$temp = Join-Path $TestDrive 'FallbackTemp'
+		$desktop = Join-Path $TestDrive 'FallbackDesktop'
+		$null = New-Item -Path $temp, (Join-Path $desktop 'Install-App') -ItemType Directory -Force
+		Set-Content -LiteralPath (Join-Path $temp 'Install-App.ps1') -Value 'cmd.exe /c exit 5; Write-Output "returned normally"'
+		$params = $BaseParams.Clone()
+		$params.SandboxTempFolder = $temp
+		$params.SandboxDesktopPath = $desktop
+		$tokens = $null
+		$errors = $null
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput((New-LogonScriptContent -Params $params),[ref]$tokens,[ref]$errors)
+		$runner = $ast.FindAll({
+			param($node)
+			$node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match '^\s*\$ErrorActionPreference'
+		},$true) | Select-Object -First 1
+		$runnerPath = Join-Path $TestDrive 'Runner.ps1'
+		Set-Content -LiteralPath $runnerPath -Value $runner.Value -Encoding UTF8
+		$powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+		& $powershell -NoProfile -ExecutionPolicy Bypass -File $runnerPath | Out-Null
+		$LASTEXITCODE | Should -Be 5
+		Test-Path -LiteralPath (Join-Path $desktop 'Install-App\5.code') | Should -Be $true
+	}
+
 	It "quotes package paths and parses generated PowerShell with apostrophes" {
 		$Params = $BaseParams.Clone()
 		$Params.PackageFolderName = "Vendor's App"
@@ -201,6 +224,79 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		ConvertTo-WindowsArgument '' | Should -Be '""'
 	}
 
+	Context "package process execution" {
+		BeforeAll {
+			$ProcessRoot = Join-Path $TestDrive "Process's Root"
+			$null = New-Item -Path $ProcessRoot -ItemType Directory -Force
+			function Invoke-FixtureEntry([string]$Name, [string]$Body, [hashtable]$Arguments = @{}, [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5)) {
+				$path = Join-Path $ProcessRoot $Name
+				Set-Content -LiteralPath $path -Value $Body
+				$command = New-SandboxEntryCommand ([pscustomobject]@{ Entry = $Name; Path = $path; Root = $ProcessRoot; Arguments = $Arguments }) Install
+				Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList -WorkingDirectory $ProcessRoot `
+					-StdoutPath (Join-Path $ProcessRoot "$Name.out") -StderrPath (Join-Path $ProcessRoot "$Name.err") `
+					-StopPath (Join-Path $ProcessRoot "$Name.stop") -DrainTimeout $DrainTimeout
+			}
+		}
+
+		It "reports exit code <Expected> for <Name> like the pre-Companion runner" -ForEach @(
+			@{ Name = 'Native.ps1'; Body = 'cmd.exe /c exit 5; Write-Output "returned normally"'; Expected = 5 }
+			@{ Name = 'Explicit.ps1'; Body = 'exit 3'; Expected = 3 }
+			@{ Name = 'Clean.ps1'; Body = 'Write-Output ok'; Expected = 0 }
+			@{ Name = 'Throws.ps1'; Body = 'throw "boom"'; Expected = 1 }
+		) {
+			(Invoke-FixtureEntry $Name $Body).ExitCode | Should -Be $Expected
+		}
+
+		It "passes typed parameters, including false booleans and quoted strings" {
+			$mode = "it's a $([char]0x2018)test$([char]0x2019)"
+			$run = Invoke-FixtureEntry 'Typed.ps1' 'param([bool]$Enabled = $true, [string]$Mode, [int]$Count) "Enabled=$Enabled Mode=$($Mode.Length) Count=$Count"' @{
+				Enabled = $false; Mode = $mode; Count = 2 }
+			$run.ExitCode | Should -Be 0
+			[IO.File]::ReadAllText((Join-Path $ProcessRoot 'Typed.ps1.out')).Trim() | Should -Be "Enabled=False Mode=$($mode.Length) Count=2"
+		}
+
+		It "drains a busy stdout without waiting on a silent stderr" {
+			$timer = [Diagnostics.Stopwatch]::StartNew()
+			$run = Invoke-FixtureEntry 'Chatty.ps1' '1..3000 | ForEach-Object { [Console]::Out.WriteLine("line $_") }'
+			$timer.Stop()
+			$run.ExitCode | Should -Be 0
+			@([IO.File]::ReadAllLines((Join-Path $ProcessRoot 'Chatty.ps1.out'))).Count | Should -Be 3000
+			$timer.Elapsed.TotalSeconds | Should -BeLessThan 60
+		}
+
+		It "stops the whole process tree when a stop is requested" {
+			$stop = (Join-Path $ProcessRoot 'Tree.ps1.stop').Replace("'", "''")
+			$childPid = (Join-Path $ProcessRoot 'Tree.pid').Replace("'", "''")
+			$timer = [Diagnostics.Stopwatch]::StartNew()
+			$run = Invoke-FixtureEntry 'Tree.ps1' @"
+`$child = Start-Process ping.exe -ArgumentList '-n 60 127.0.0.1' -NoNewWindow -PassThru
+Set-Content -LiteralPath '$childPid' -Value `$child.Id
+Set-Content -LiteralPath '$stop' -Value 'stop'
+`$child.WaitForExit()
+"@
+			$timer.Stop()
+			$run.Cancelled | Should -Be $true
+			$run.ExitCode | Should -BeNullOrEmpty
+			$timer.Elapsed.TotalSeconds | Should -BeLessThan 30
+			Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Tree.pid'))) -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+		}
+
+		It "finishes when a launched app keeps the output pipe open after setup exits" {
+			$childPid = (Join-Path $ProcessRoot 'Detached.pid').Replace("'", "''")
+			$run = Invoke-FixtureEntry 'Detached.ps1' @"
+`$info = [Diagnostics.ProcessStartInfo]::new('ping.exe', '-n 60 127.0.0.1')
+`$info.UseShellExecute = `$false
+Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info).Id)
+"@ -DrainTimeout ([TimeSpan]::FromSeconds(2))
+			try {
+				$run.ExitCode | Should -Be 0
+				$run.OutputDetached | Should -Be $true
+			} finally {
+				Stop-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Detached.pid'))) -Force -ErrorAction SilentlyContinue
+			}
+		}
+	}
+
 	It "atomically replaces run records and loads XAML without code-behind" {
 		$record = Join-Path $TestDrive 'result.json'
 		Write-SandboxJson $record @{ Stage = 'Running' }
@@ -233,7 +329,8 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		$runtimeModule = Get-Module SandboxOperations
 		$originalRuns = & $runtimeModule { $script:Runs }
 		& $runtimeModule { param($root) $script:Runs = $root } $TestDrive
-		$state = @{ LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{}; Output = '' }
+		$state = @{ LogRuns = (New-Object System.Collections.ArrayList); LogContents = @{}; ClearedLogs = @{}; Output = ''
+			LogOffsets = @{}; LogDecoders = @{}; CompletedLogs = @{}; LogsDirty = $false }
 		$setLogOutput = { param([string]$Text) $state.Output = $Text }.GetNewClosure()
 		foreach ($name in 'updateLogs','clearLogs','reloadLogs') {
 			$assignment = $ast.Find({
@@ -278,6 +375,19 @@ Describe "SANDBOX COMPANION RUNTIME" {
 			$state.Output | Should -Match 'next install'
 			[IO.File]::ReadAllText($firstLog) | Should -Be "install line`r`n"
 			[IO.File]::ReadAllText($secondLog) | Should -Be "uninstall error`r`nnew error`r`n"
+
+			$writer = [IO.StreamWriter]::new($firstLog, $true, [Text.UTF8Encoding]::new($true))
+			try {
+				$writer.WriteLine('appended while open')
+				$writer.Flush()
+				& $updateLogs
+				$state.Output | Should -Match 'install line\r\nappended while open'
+			} finally { $writer.Dispose() }
+			[IO.File]::WriteAllText((Join-Path $firstDir 'result.json'), '{}')
+			& $updateLogs
+			[IO.File]::AppendAllText($firstLog, "after completion`r`n")
+			& $updateLogs
+			$state.Output | Should -Not -Match 'after completion'
 		} finally {
 			& $runtimeModule { param($root) $script:Runs = $root } $originalRuns
 		}

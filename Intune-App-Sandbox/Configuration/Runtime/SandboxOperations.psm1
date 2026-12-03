@@ -146,6 +146,148 @@ function ConvertTo-WindowsArgument([string]$Value) {
     $builder.ToString()
 }
 
+function ConvertTo-SandboxLiteral($Value) {
+    if ($Value -is [bool]) { if ($Value) { return '$true' } else { return '$false' } }
+    if ($Value -is [string]) { return "'" + ($Value -replace "['\u2018\u2019\u201A\u201B]", '$0$0') + "'" }
+    "[$($Value.GetType().FullName)]" + (ConvertTo-SandboxLiteral ([Convert]::ToString($Value, [Globalization.CultureInfo]::InvariantCulture)))
+}
+
+function New-SandboxEntryCommand {
+    param([Parameter(Mandatory)]$Operation, [Parameter(Mandatory)][ValidateSet('Install','Uninstall')]$Action)
+    if ($Operation.Entry -eq 'Deploy-Application.exe') {
+        $arguments = if ($Action -eq 'Uninstall') { '-DeploymentType Uninstall' } else { '' }
+        return [pscustomobject]@{ FilePath = $Operation.Path; ArgumentList = $arguments }
+    }
+    if ($Operation.Entry -notlike '*.ps1') { throw 'Uninstall is available only through a supported PowerShell entry point.' }
+    $splat = foreach ($name in $Operation.Arguments.Keys) {
+        "$(ConvertTo-SandboxLiteral ([string]$name)) = $(ConvertTo-SandboxLiteral $Operation.Arguments[$name])"
+    }
+    # Matches the pre-Companion runner: an explicit exit or the last native exit code wins, otherwise success maps to 0.
+    $bootstrap = @"
+`$arguments = @{ $($splat -join '; ') }
+try {
+    & $(ConvertTo-SandboxLiteral $Operation.Path) @arguments
+    `$succeeded = `$?
+} catch {
+    [Console]::Error.WriteLine((`$_ | Out-String))
+    exit 1
+}
+if (`$null -ne `$LASTEXITCODE) { exit `$LASTEXITCODE }
+if (`$succeeded) { exit 0 }
+exit 1
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+    [pscustomobject]@{
+        FilePath = $WindowsPowerShell
+        ArgumentList = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    }
+}
+
+function Stop-SandboxProcessTree {
+    param([Parameter(Mandatory)][int]$ProcessId, [Parameter(Mandatory)][datetime]$StartTime)
+    $earliest = $StartTime.AddSeconds(-1)
+    for ($pass = 0; $pass -lt 3; $pass++) {
+        $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop)
+        $tree = [Collections.Generic.List[int]]::new()
+        $root = $processes | Where-Object { $_.ProcessId -eq $ProcessId -and $_.CreationDate -ge $earliest }
+        $tree.Add($ProcessId)
+        for ($index = 0; $index -lt $tree.Count; $index++) {
+            foreach ($candidate in $processes) {
+                if ($candidate.ParentProcessId -eq $tree[$index] -and $candidate.CreationDate -ge $earliest -and
+                    !$tree.Contains([int]$candidate.ProcessId)) {
+                    $tree.Add([int]$candidate.ProcessId)
+                }
+            }
+        }
+        # An exited root's PID may be reused; only its recorded descendants are still ours.
+        if (!$root) { [void]$tree.Remove($ProcessId) }
+        if (!$tree.Count) { return }
+        foreach ($id in $tree) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+function Invoke-SandboxProcess {
+    param([Parameter(Mandatory)][string]$FilePath, [string]$ArgumentList,
+          [Parameter(Mandatory)][string]$WorkingDirectory, [Parameter(Mandatory)][string]$StdoutPath,
+          [Parameter(Mandatory)][string]$StderrPath, [Parameter(Mandatory)][string]$StopPath,
+          [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5))
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $FilePath
+    $info.Arguments = $ArgumentList
+    $info.WorkingDirectory = $WorkingDirectory
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $result = [pscustomobject]@{ ExitCode = $null; Cancelled = $false; OutputDetached = $false }
+    $started = $false
+    $finished = $false
+    $stdout = $null
+    $stderr = $null
+    try {
+        $stdout = [IO.StreamWriter]::new($StdoutPath, $false, [Text.UTF8Encoding]::new($true))
+        $stderr = [IO.StreamWriter]::new($StderrPath, $false, [Text.UTF8Encoding]::new($true))
+        if (!$process.Start()) { throw 'Could not start the package entry point.' }
+        $started = $true
+        $startTime = $process.StartTime
+        $streams = @(
+            @{ Reader = $process.StandardOutput; Writer = $stdout; Task = $process.StandardOutput.ReadLineAsync() },
+            @{ Reader = $process.StandardError; Writer = $stderr; Task = $process.StandardError.ReadLineAsync() }
+        )
+        $exited = $null
+        while ($true) {
+            $pending = [Threading.Tasks.Task[]]@($streams | Where-Object { $_.Task } | ForEach-Object { $_.Task })
+            if ($pending.Count) { [void][Threading.Tasks.Task]::WaitAny($pending, 100) } else { [void]$process.WaitForExit(100) }
+            foreach ($stream in $streams) {
+                $wrote = $false
+                while ($stream.Task -and $stream.Task.IsCompleted) {
+                    $line = $stream.Task.GetAwaiter().GetResult()
+                    if ($null -eq $line) { $stream.Task = $null; continue }
+                    $stream.Writer.WriteLine($line)
+                    $wrote = $true
+                    $stream.Task = $stream.Reader.ReadLineAsync()
+                }
+                if ($wrote) { $stream.Writer.Flush() }
+            }
+            if (!$result.Cancelled -and [IO.File]::Exists($StopPath)) {
+                $result.Cancelled = $true
+                try { Stop-SandboxProcessTree $process.Id $startTime }
+                catch {
+                    $stopError = $_.Exception.Message
+                    try { $process.Kill() } catch { Write-Verbose "Package process already exited: $($_.Exception.Message)" }
+                    $stderr.WriteLine("Child processes could not be stopped: $stopError")
+                }
+            }
+            if (!$process.HasExited) { continue }
+            if (!($streams | Where-Object { $_.Task })) { break }
+            if (!$exited) { $exited = [Diagnostics.Stopwatch]::StartNew() }
+            elseif ($exited.Elapsed -ge $DrainTimeout) {
+                # A child that inherited the output pipes (for example an app launched after setup) keeps them open.
+                $result.OutputDetached = $true
+                $stderr.WriteLine('Output capture stopped: the package process exited but a child process still holds its output.')
+                break
+            }
+        }
+        $process.WaitForExit()
+        if (!$result.Cancelled) { $result.ExitCode = $process.ExitCode }
+        $finished = $true
+        $result
+    } finally {
+        if ($started -and !$finished -and !$process.HasExited) {
+            try { Stop-SandboxProcessTree $process.Id $startTime }
+            catch {
+                try { $process.Kill() } catch { Write-Verbose "Package process already exited: $($_.Exception.Message)" }
+            }
+        }
+        if ($stdout) { $stdout.Dispose() }
+        if ($stderr) { $stderr.Dispose() }
+        $process.Dispose()
+    }
+}
+
 function Test-SandboxAdministrator {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -278,4 +420,5 @@ function Send-SandboxToast([string]$Message) {
 
 Export-ModuleMember -Function Write-SandboxJson, Read-SandboxJson, Resolve-SandboxPath, Resolve-SandboxOperation,
     Get-SandboxSession, Get-SandboxRunPath, ConvertTo-WindowsArgument, Test-SandboxAdministrator,
+    New-SandboxEntryCommand, Invoke-SandboxProcess, Stop-SandboxProcessTree,
     Start-SandboxOperation, Get-SandboxOperation, Stop-SandboxOperation, Send-SandboxToast

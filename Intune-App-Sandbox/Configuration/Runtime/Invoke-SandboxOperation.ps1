@@ -12,16 +12,14 @@ $session = Get-SandboxSession
 if ($request.SessionId -ne $session.SessionId -or $request.RunId -ne $RunId.ToString()) {
     throw 'The operation request does not match the active Sandbox session.'
 }
-$operation = Resolve-SandboxOperation $session $request.Action $request.Source $request.UninstallScript $request.Parameters
-$process = $null
-$stdoutWriter = $null
-$stderrWriter = $null
+$operation = $null
 $exitCode = $null
 $failure = $null
 $cancelled = $false
 $inventoryError = $null
 
 try {
+    $operation = Resolve-SandboxOperation $session $request.Action $request.Source $request.UninstallScript $request.Parameters
     $worker = Get-Process -Id $PID
     Write-SandboxJson "$runDir\status.json" @{
         Stage = 'Running'
@@ -35,70 +33,16 @@ try {
         Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     }
 
-    $arguments = @()
-    if ($operation.Entry -eq 'Deploy-Application.exe' -and $request.Action -eq 'Uninstall') {
-        $arguments += '-DeploymentType'
-        $arguments += 'Uninstall'
-    } elseif ($operation.Entry -like '*.ps1') {
-        $arguments += '-NoLogo'
-        $arguments += '-NoProfile'
-        $arguments += '-NonInteractive'
-        $arguments += '-ExecutionPolicy'
-        $arguments += 'Bypass'
-        $arguments += '-File'
-        $arguments += $operation.Path
-        foreach ($name in $operation.Arguments.Keys) {
-            $value = $operation.Arguments[$name]
-            if ($value -is [bool]) {
-                if ($value) { $arguments += "-$name" }
-            } else {
-                $arguments += "-$name"
-                $arguments += [string]$value
-            }
-        }
-    } elseif ($request.Action -eq 'Uninstall') {
-        throw 'Uninstall is available only through a supported PowerShell entry point.'
-    }
-
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = if ($operation.Entry -eq 'Deploy-Application.exe') { $operation.Path } else { Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe' }
-    $info.Arguments = (($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join ' ')
-    $info.WorkingDirectory = $operation.Root
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $info
-    if (!$process.Start()) { throw 'Could not start the package entry point.' }
-    $stdoutWriter = [IO.StreamWriter]::new("$runDir\stdout.log",$false,[Text.UTF8Encoding]::new($true))
-    $stderrWriter = [IO.StreamWriter]::new("$runDir\stderr.log",$false,[Text.UTF8Encoding]::new($true))
-    $outTask = $process.StandardOutput.ReadLineAsync()
-    $errTask = $process.StandardError.ReadLineAsync()
-    $outDone = $false
-    $errDone = $false
-    while (!$process.HasExited -or !$outDone -or !$errDone) {
-        if ([IO.File]::Exists("$runDir\stop.request")) {
-            $cancelled = $true
-            if (!$process.HasExited) { $process.Kill() }
-        }
-        if (!$outDone -and $outTask.Wait(100)) {
-            $line = $outTask.GetAwaiter().GetResult()
-            if ($null -eq $line) { $outDone = $true } else { $stdoutWriter.WriteLine($line); $stdoutWriter.Flush(); $outTask = $process.StandardOutput.ReadLineAsync() }
-        }
-        if (!$errDone -and $errTask.Wait(100)) {
-            $line = $errTask.GetAwaiter().GetResult()
-            if ($null -eq $line) { $errDone = $true } else { $stderrWriter.WriteLine($line); $stderrWriter.Flush(); $errTask = $process.StandardError.ReadLineAsync() }
-        }
-    }
-    if (!$cancelled) { $exitCode = $process.ExitCode }
+    $command = New-SandboxEntryCommand $operation $request.Action
+    $run = Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList `
+        -WorkingDirectory $operation.Root -StdoutPath "$runDir\stdout.log" -StderrPath "$runDir\stderr.log" `
+        -StopPath "$runDir\stop.request"
+    $cancelled = $run.Cancelled
+    $exitCode = $run.ExitCode
 } catch {
     $failure = $_.Exception.ToString()
     [IO.File]::AppendAllText("$runDir\stderr.log", "$failure`r`n", [Text.UTF8Encoding]::new($true))
 } finally {
-    if ($stdoutWriter) { $stdoutWriter.Dispose() }
-    if ($stderrWriter) { $stderrWriter.Dispose() }
-    if ($process) { $process.Dispose() }
     if (!$failure -and !$cancelled -and $null -eq $exitCode) { $failure = 'Worker ended without an exit code.' }
     $stage = if ($cancelled) { 'Interrupted' } elseif ($failure -or $exitCode -ne 0) { 'Failed' } else { 'Completed' }
     if ($cancelled -and !$failure) {

@@ -99,6 +99,8 @@ Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and
 
 The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
 
+PowerShell package output is captured as plain text, including host messages, warnings, and errors, so stopping a run does not expose serialized CLIXML in the live view.
+
 The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation attempts to terminate the package process and its observed descendants. Processes launched outside that tree may remain. Stop is not rollback; an interrupted run requires a fresh Sandbox before another test. If termination cannot be confirmed, the run remains gated and reports the error.
 
 The VS Code extension can also launch `Invoke-Test.ps1` directly. Its `-PackagePath` parameter and optional `-RunAsUser` switch remain supported.

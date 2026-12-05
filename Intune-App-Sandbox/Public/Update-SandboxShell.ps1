@@ -66,13 +66,22 @@ To correctly create intunewin package, please name parent folder as the same as 
 	Write-Host '🚀 Starting update process...' -ForegroundColor Yellow
 	Write-Host 'Checking for operating folder...' -ForegroundColor Yellow -NoNewline
 	$SandboxOperatingFolder = 'C:\SandboxEnvironment\bin'
-	[string] $module = (Get-Command -Name $MyInvocation.MyCommand -All).Source
-	$PathModule = (Get-Module -Name $module.Trim() | Select-Object ModuleBase -First 1).ModuleBase
+	$PathModule = $MyInvocation.MyCommand.Module.ModuleBase
 	If ((Test-Path -Path $SandboxOperatingFolder -PathType Container)) {
 		Write-Host 'Folder found!' -ForegroundColor Green
 		Write-Host "Copying crucial files to $SandboxOperatingFolder" -ForegroundColor Yellow
 		# Copy all files except IntuneWinAppUtil.exe (will be downloaded)
-		Get-ChildItem -Path $PathModule\Configuration\* -Exclude 'IntuneWinAppUtil.exe' | Copy-Item -Destination $SandboxOperatingFolder -Recurse -Force
+		Copy-SandboxConfiguration -ConfigurationPath (Join-Path $PathModule 'Configuration') -Destination $SandboxOperatingFolder
+		$ModuleManifestPath = Join-Path $PathModule 'Intune-App-Sandbox.psd1'
+		if (!(Test-Path -LiteralPath $ModuleManifestPath -PathType Leaf)) {
+			throw "Module manifest not found: $ModuleManifestPath"
+		}
+		$ModuleVersion = (Import-PowerShellDataFile -Path $ModuleManifestPath).ModuleVersion
+		[IO.File]::WriteAllText(
+			(Join-Path $SandboxOperatingFolder 'IntuneAppSandbox.ModuleVersion.txt'),
+			$ModuleVersion,
+			[Text.UTF8Encoding]::new($false)
+		)
 
 		# Download latest IntuneWinAppUtil.exe from GitHub
 		Write-Host 'Downloading latest IntuneWinAppUtil.exe from GitHub...' -ForegroundColor Yellow

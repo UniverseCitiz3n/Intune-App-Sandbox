@@ -3,8 +3,8 @@ function New-PreLogonScriptContent {
     .SYNOPSIS
         Generates the pre-logon script content for sandbox initialization.
     .DESCRIPTION
-        Creates the PowerShell script that sets execution policy, loads toast notification
-        function into profile, and launches the main logon script.
+        Creates the PowerShell script that loads the toast helper, runs the main
+        logon script, and writes a desktop transcript only when startup fails.
     .PARAMETER SandboxDesktopPath
         The sandbox desktop path (e.g., C:\Users\WDAGUtilityAccount\Desktop).
     .PARAMETER PackageFolderName
@@ -19,10 +19,43 @@ function New-PreLogonScriptContent {
         [string]$PackageFolderName
     )
 
+    $DesktopLiteral = $SandboxDesktopPath.Replace("'", "''")
+    $LogonScriptLiteral = "${PackageFolderName}_LogonCommand.ps1".Replace("'", "''")
+
     @"
-Set-ExecutionPolicy Bypass -Force;
-new-item `$PSHOME\Profile.ps1;
-Set-Content -Path `$PSHOME\Profile.ps1 -Value '. $SandboxDesktopPath\bin\New-ToastNotification.ps1';
-powershell -file '$SandboxDesktopPath\bin\${PackageFolderName}_LogonCommand.ps1'
+`$ErrorActionPreference = 'Stop'
+`$DesktopLogPath = Join-Path '$DesktopLiteral' 'Intune-App-Sandbox-startup.log'
+`$StartupHasError = `$false
+`$TranscriptStarted = `$false
+try {
+    `$TranscriptPath = Join-Path ([IO.Path]::GetTempPath()) ('Intune-App-Sandbox-startup-{0}.log' -f [guid]::NewGuid().ToString('N'))
+    Start-Transcript -LiteralPath `$TranscriptPath -NoClobber | Out-Null
+    if (!(Test-Path -LiteralPath `$TranscriptPath -PathType Leaf)) {
+        Stop-Transcript | Out-Null
+        throw "The startup transcript was not created: `$TranscriptPath"
+    }
+    `$TranscriptStarted = `$true
+    . (Join-Path `$PSScriptRoot 'New-ToastNotification.ps1')
+    & (Join-Path `$PSScriptRoot '$LogonScriptLiteral') -StartupHasError ([ref]`$StartupHasError)
+}
+catch {
+    `$StartupHasError = `$true
+    `$StartupError = `$_
+    Write-Error -ErrorRecord `$StartupError -ErrorAction Continue
+    if (!`$TranscriptStarted) {
+        `$StartupError | Format-List * -Force | Out-String | Set-Content -LiteralPath `$DesktopLogPath -Encoding UTF8 -Force
+    }
+    throw
+}
+finally {
+    if (`$TranscriptStarted) {
+        Stop-Transcript | Out-Null
+        if (`$StartupHasError) {
+            Move-Item -LiteralPath `$TranscriptPath -Destination `$DesktopLogPath -Force
+        } else {
+            Remove-Item -LiteralPath `$TranscriptPath -Force
+        }
+    }
+}
 "@
 }

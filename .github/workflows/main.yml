@@ -9,6 +9,18 @@ jobs:
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4
+    - name: Install Pester
+      shell: pwsh
+      run: |
+        Install-Module Pester -RequiredVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+    - name: Validate module payload
+      shell: pwsh
+      run: |
+        Import-Module Pester -RequiredVersion 5.5.0 -Force
+        $result = Invoke-Pester -Path .\tests\Unit.Tests.ps1 -PassThru
+        if ($result.FailedCount -gt 0) {
+            throw "$($result.FailedCount) Pester tests failed; refusing to publish."
+        }
     - name: Build and publish
       env:
         NUGET_KEY: ${{ secrets.NUGET_KEY }}

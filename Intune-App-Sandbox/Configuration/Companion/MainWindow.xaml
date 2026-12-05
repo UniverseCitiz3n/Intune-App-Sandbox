@@ -1,0 +1,50 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Intune App Sandbox" Height="650" Width="880" MinHeight="540" MinWidth="720"
+        WindowStartupLocation="CenterScreen" Background="#FFF4F6F9" FontFamily="Segoe UI">
+  <Grid Margin="24">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <TextBlock x:Name="PackageName" FontSize="24" FontWeight="SemiBold" Foreground="#FF17365D"/>
+    <TextBlock x:Name="SessionStatus" Grid.Row="1" Margin="0,6,0,18" FontSize="13" AutomationProperties.AutomationId="OperationStatus"/>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,12">
+      <TextBlock Text="Sources" VerticalAlignment="Center" Margin="0,0,12,0"/>
+      <ComboBox x:Name="SourceMode" Width="230" SelectedIndex="0" AutomationProperties.AutomationId="SourceMode">
+        <ComboBoxItem Content="Decoded files (C:\Temp)"/>
+        <ComboBoxItem Content="Original mapped folder"/>
+      </ComboBox>
+      <TextBlock x:Name="OriginalWarning" Text="Original sources are writable on the host." Foreground="#FF9A4D00"
+                 VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"/>
+    </StackPanel>
+    <WrapPanel Grid.Row="3" Margin="0,0,0,14">
+      <Button x:Name="InstallButton" Content="Run installation again" Padding="16,8" Margin="0,0,10,8"
+              AutomationProperties.AutomationId="InstallButton"/>
+      <Button x:Name="UninstallButton" Content="Run uninstall" Padding="16,8" Margin="0,0,10,8"
+              AutomationProperties.AutomationId="UninstallButton"/>
+      <Button x:Name="CancelButton" Content="Request stop" Padding="16,8" Margin="0,0,10,8" IsEnabled="False"
+              AutomationProperties.AutomationId="CancelButton"/>
+    </WrapPanel>
+    <TextBlock x:Name="Outcome" Grid.Row="4" Margin="0,0,0,8" FontWeight="SemiBold" AutomationProperties.AutomationId="ExitCode"/>
+    <Grid Grid.Row="5">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <WrapPanel Margin="0,0,0,8">
+        <Button x:Name="ClearLogsButton" Content="Clear live view" Padding="12,7" Margin="0,0,8,0"
+                AutomationProperties.AutomationId="ClearLogsButton"/>
+        <Button x:Name="ReloadLogsButton" Content="Reload logs" Padding="12,7"
+                AutomationProperties.AutomationId="ReloadLogsButton"/>
+      </WrapPanel>
+      <TextBox x:Name="LogOutput" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="Consolas"
+               AutomationProperties.AutomationId="LogOutput"/>
+    </Grid>
+    <WrapPanel Grid.Row="6" Margin="0,14,0,0">
+      <Button x:Name="OpenTempButton" Content="Open C:\Temp" Padding="12,7" Margin="0,0,8,0"/>
+      <Button x:Name="OpenImeButton" Content="Open IME logs" Padding="12,7" Margin="0,0,8,0"/>
+      <Button x:Name="OpenPsadtButton" Content="Open PSADT logs" Padding="12,7" Margin="0,0,8,0"/>
+      <Button x:Name="OpenRunButton" Content="Open current run" Padding="12,7"/>
+    </WrapPanel>
+  </Grid>
+</Window>

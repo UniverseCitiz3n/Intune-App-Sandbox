@@ -1,93 +1,71 @@
 # Intune-App-Sandbox AI Coding Instructions
 
 ## Project Overview
-PowerShell module for testing Intune Win32 app deployment packages locally using Windows Sandbox before deploying to production. Published to PSGallery as `Intune-App-Sandbox`.
+PowerShell module for testing Intune Win32 app deployment packages locally using Windows Sandbox. The module is published to PSGallery as `Intune-App-Sandbox`.
 
-## Architecture & Key Components
+## Architecture
 
-### Module Structure
-- **Module Root**: [Intune-App-Sandbox/](Intune-App-Sandbox/) - Standard PowerShell module with `.psd1` manifest and `.psm1` loader
-- **Public Functions**: [Intune-App-Sandbox/Public/](Intune-App-Sandbox/Public/) - Exported cmdlets (`Add-SandboxShell`, `Update-SandboxShell`)
-- **Configuration Scripts**: [Intune-App-Sandbox/Configuration/](Intune-App-Sandbox/Configuration/) - Core logic, templates, icons, and utilities copied to `C:\SandboxEnvironment\bin`
+- **Module root:** [Intune-App-Sandbox/](Intune-App-Sandbox/) contains the `.psd1` manifest and `.psm1` loader.
+- **Public functions:** [Intune-App-Sandbox/Public/](Intune-App-Sandbox/Public/) contains exported setup/update cmdlets.
+- **Configuration:** [Intune-App-Sandbox/Configuration/](Intune-App-Sandbox/Configuration/) is recursively copied to `C:\SandboxEnvironment\bin`.
+- **Companion:** `Configuration/Companion/` contains the loose WPF launcher and XAML. `Configuration/Runtime/` contains the GUI-independent operation module and worker.
 
-### Module Loading Pattern
-The [Intune-App-Sandbox.psm1](Intune-App-Sandbox/Intune-App-Sandbox.psm1) uses dot-sourcing to load all `.ps1` files from Public folder and auto-exports them:
+The module loader dot-sources Public scripts and exports their basenames:
 ```powershell
 $Public = @(Get-ChildItem -Recurse -Path $PSScriptRoot\Public\*.ps1)
 foreach ($import in $Public) { . $import.fullname }
 Export-ModuleMember -Function $Public.Basename
 ```
 
-### Critical Workflow
-1. **Setup**: `Add-SandboxShell` creates `C:\SandboxEnvironment` and adds Windows context menu items
-2. **Packing**: Right-click folder → "Pack with IntunewinUtil" → [Invoke-IntunewinUtil.ps1](Intune-App-Sandbox/Configuration/Invoke-IntunewinUtil.ps1) packages as `.intunewin`
-3. **Testing**: Right-click `.intunewin` → "Run test in Sandbox" → [Invoke-Test.ps1](Intune-App-Sandbox/Configuration/Invoke-Test.ps1) decodes and runs in Windows Sandbox
+## Critical Workflow
 
-## PowerShell Conventions
+1. `Add-SandboxShell` stages configuration and records the module version; `Update-SandboxShell` refreshes staged files.
+2. Right-click a folder and select **Pack with IntunewinUtil** to create an `.intunewin` package.
+3. Right-click the package and select a SYSTEM or User Sandbox test. Keep `Invoke-Test.ps1 -PackagePath ... [-RunAsUser]` compatible for VS Code and CLI callers.
+4. The generated guest logon script decodes the package, provisions the desktop Companion in guest-local ProgramData, then schedules the initial install through the shared runtime worker.
+5. The Companion can retry installation or explicitly uninstall from decoded `C:\Temp` sources or the original mapped package folder.
 
-### Naming Requirements
-- **Package Folder Must Match Script Name**: Folder `Install-VSCode` must contain `Install-VSCode.ps1` (IntuneWinAppUtil enforces this)
+## Package and Installer Conventions
 
-### Special File Handling
-- **PSADT Support**: Auto-detects PowerShell Application Deployment Toolkit packages:
-  - PSADTv3: Uses `Deploy-Application.exe` as setup file
-  - PSADTv4: Uses `Invoke-AppDeployToolkit.ps1`
-  - See [Invoke-IntunewinUtil.ps1](Intune-App-Sandbox/Configuration/Invoke-IntunewinUtil.ps1#L7-L13)
+- The package folder name must match the standard PowerShell install script name.
+- PSADT v3 uses `Deploy-Application.exe`; validate the package-local `Deploy-Application.ps1` declares `DeploymentType` before offering uninstall.
+- PSADT v4 uses `Invoke-AppDeployToolkit.ps1`; validate its `DeploymentType` parameter before offering uninstall.
+- Standard-package uninstall requires a selected `.ps1` script contained in the selected source root. Never execute registry `UninstallString` values.
+- Original package folders are writable mappings. Original-source operations and exported results can modify the host package directory; keep the warning visible.
 
+## Sandbox Runtime
 
-## Windows Sandbox Integration
+- `Initialize-SandboxCompanion.ps1` validates and copies the runtime assets, records the guest session context, and verifies a desktop shortcut.
+- `Runtime/SandboxOperations.psm1` validates source paths and requests, serializes operation state, and enforces a single active run.
+- `Runtime/Invoke-SandboxOperation.ps1` executes package entry points in a separate worker, captures output and exit status, and exports operation results.
+- Do not move payload execution into WPF event handlers or start a nested Sandbox from inside the Companion.
+- Treat cancellation as interruption, not rollback. Do not claim a zero exit code proves Intune detection or successful installation.
+- Open optional IME/PSADT log folders only when they exist; do not imply this module installs or simulates IME.
 
-### WSB File Generation
-[Invoke-Test.ps1](Intune-App-Sandbox/Configuration/Invoke-Test.ps1) dynamically creates `.wsb` XML config with:
-- Mapped folders: Package location + `C:\SandboxEnvironment\bin`
-- LogonCommand: PowerShell script to decode `.intunewin` and run installer as SYSTEM scheduled task
+## Windows Integration
 
-### Nested PowerShell Pattern
-Critical technique in [Invoke-Test.ps1](Intune-App-Sandbox/Configuration/Invoke-Test.ps1#L94-L98):
-```powershell
-$Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument '-ex bypass "powershell {& C:\Temp\Install.ps1};New-Item C:\Temp\$Lastexitcode.code -force"'
-```
-Outer PowerShell captures `$LASTEXITCODE` from inner script execution and saves to file for result retrieval.
+- [New-WSBConfig.ps1](Intune-App-Sandbox/Configuration/New-WSBConfig.ps1) XML-escapes mapped paths and the logon command.
+- The package source mapping is writable; the `bin` mapping is read-only.
+- Context menu registry paths are under HKEY_CLASSES_ROOT. Existing setup uses a temporary `HKCR_SD:` registry drive.
+- The decoder executable is required in the guest; the packer executable is downloaded separately during host setup/update.
 
-### Toast Notifications
-Use [New-ToastNotification.ps1](Intune-App-Sandbox/Configuration/New-ToastNotification.ps1) to show progress inside Sandbox (defined in [toast.xml](Intune-App-Sandbox/Configuration/toast.xml)).
+## Testing and Documentation
 
-## Registry Context Menu Management
+- [tests/Unit.Tests.ps1](tests/Unit.Tests.ps1) verifies staged assets, generated script parsing, runtime path validation, explicit uninstall selection, and launcher argument compatibility.
+- Run Pester with `Invoke-Pester .\tests\Unit.Tests.ps1`.
+- Parse generated scripts with Windows PowerShell 5.1 as well as the current `pwsh` CI lane.
+- Keep user documentation in [README.md](README.md) aligned with the actual WSB mapping permissions and guest runtime.
 
-### Registry Drive Pattern
-[Add-SandboxShell.ps1](Intune-App-Sandbox/Public/Add-SandboxShell.ps1#L55) creates temporary `HKCR_SD:` drive for HKEY_CLASSES_ROOT access:
-```powershell
-New-PSDrive -PSProvider registry -Root HKEY_CLASSES_ROOT -Name HKCR_SD
-```
+## Development
 
-### Context Menu Paths
-- **Pack**: `HKCR_SD:\Directory\Shell\Pack with IntunewinUtil\Command`
-- **Test**: `HKCR_SD:\.intunewin\Shell\Run test in Sandbox\Command`
-
-## Testing & Build
-
-### Tests Location
-[tests/Unit.Tests.ps1](tests/Unit.Tests.ps1) - Pester tests verify Configuration folder contains all 9 required files (icons, exes, scripts).
-
-### Build Script
-[build/build.ps1](build/build.ps1) - Prepares NuGet/PSGallery for module publishing.
-
-## Development Workflow
-
-### Making Changes
-1. Edit scripts in `Intune-App-Sandbox/` folder structure
-2. Test locally: `Import-Module .\Intune-App-Sandbox\Intune-App-Sandbox.psd1 -Force`
-3. For Configuration/Helper changes: Re-run `Add-SandboxShell` to update `C:\SandboxEnvironment`
-4. Run Pester tests: `Invoke-Pester .\tests\Unit.Tests.ps1`
-
-### Module Installation Paths
-- **Dev**: Import from repo folder
-- **Production**: `Install-Module Intune-App-Sandbox` → installs to standard PowerShell module path
-- **Sandbox Runtime**: Scripts copied to `C:\SandboxEnvironment` (used by context menu commands)
+1. Edit scripts/assets under `Intune-App-Sandbox/`.
+2. Import locally with `Import-Module .\Intune-App-Sandbox\Intune-App-Sandbox.psd1 -Force`.
+3. Run focused Pester tests and AST parsing.
+4. For a live package test, use a disposable package folder. Never use a shared host package directory for original-source tests.
 
 ## Common Gotchas
 
-1. **Admin Required**: Most operations require elevated PowerShell (enforced in Public functions)
-2. **Sandbox Feature**: Windows Sandbox must be enabled (`Containers-DisposableClientVM` feature)
-3. **Path Quoting**: Context menu commands use `%V` variable - always quote paths with spaces
-4. **IntuneWinAppUtil Decoder**: Separate decoder exe ([IntuneWinAppUtilDecoder.exe](Intune-App-Sandbox/Configuration/)) required for unpacking inside Sandbox
+1. Setup/update operations require an elevated PowerShell session.
+2. Windows Sandbox must be available; enabling the feature can require a restart.
+3. Context-menu commands must quote `%V` paths containing spaces.
+4. Do not assume the desktop Companion is usable until its guest-local payload and shortcut have been verified.

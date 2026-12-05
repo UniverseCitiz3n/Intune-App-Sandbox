@@ -177,10 +177,11 @@ if (`$null -ne `$LASTEXITCODE) { exit `$LASTEXITCODE }
 if (`$succeeded) { exit 0 }
 exit 1
 "@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+    # Windows PowerShell serializes redirected stderr for -EncodedCommand, even with -OutputFormat Text.
+    $command = ConvertTo-WindowsArgument $bootstrap
     [pscustomobject]@{
         FilePath = $WindowsPowerShell
-        ArgumentList = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        ArgumentList = "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy Bypass -Command $command"
     }
 }
 

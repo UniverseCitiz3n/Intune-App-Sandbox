@@ -247,10 +247,30 @@ Describe "SANDBOX COMPANION RUNTIME" {
 			(Invoke-FixtureEntry $Name $Body).ExitCode | Should -Be $Expected
 		}
 
-		It "still passes string arguments such as DeploymentType through the exit-code bootstrap" {
-			$run = Invoke-FixtureEntry "Vendor's Deploy.ps1" 'param([string]$DeploymentType) "DeploymentType=$DeploymentType"' @{ DeploymentType = 'Uninstall' }
+		It "preserves string argument <Value> through the exit-code bootstrap" -ForEach @(
+			@{ Value = 'Uninstall' }
+			@{ Value = 'quoted "value", apostrophe''s, $literal and C:\trailing\' }
+		) {
+			$run = Invoke-FixtureEntry "Vendor's Deploy.ps1" 'param([string]$DeploymentType) "DeploymentType=$DeploymentType"' @{ DeploymentType = $Value }
 			$run.ExitCode | Should -Be 0
-			[IO.File]::ReadAllText((Join-Path $ProcessRoot "Vendor's Deploy.ps1.out")).Trim() | Should -Be 'DeploymentType=Uninstall'
+			[IO.File]::ReadAllText((Join-Path $ProcessRoot "Vendor's Deploy.ps1.out")).Trim() | Should -Be "DeploymentType=$Value"
+		}
+
+		It "captures PowerShell host and diagnostic streams as readable text" {
+			$run = Invoke-FixtureEntry 'Streams.ps1' @'
+Write-Host 'host message'
+Write-Information 'information message' -InformationAction Continue
+Write-Warning 'warning message'
+Write-Error 'error message' -ErrorAction Continue
+Write-Output 'pipeline message'
+'@
+			$run.ExitCode | Should -Be 0
+			$output = [IO.File]::ReadAllText((Join-Path $ProcessRoot 'Streams.ps1.out')) +
+				[IO.File]::ReadAllText((Join-Path $ProcessRoot 'Streams.ps1.err'))
+			foreach ($message in 'host message','information message','warning message','error message','pipeline message') {
+				$output | Should -Match $message
+			}
+			$output | Should -Not -Match '#< CLIXML|<Objs|<Obj '
 		}
 
 		It "drains a busy stdout without waiting on a silent stderr" {
@@ -271,22 +291,29 @@ Describe "SANDBOX COMPANION RUNTIME" {
 Set-Content -LiteralPath '$grandchildPid' -Value `$grandchild.Id
 `$grandchild.WaitForExit()
 "@
-			$encodedChild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
+			$childArguments = "'-NoProfile -Command " + (ConvertTo-WindowsArgument $childScript).Replace("'", "''") + "'"
 			$timer = [Diagnostics.Stopwatch]::StartNew()
 			$run = Invoke-FixtureEntry 'Tree.ps1' @"
-`$child = Start-Process powershell.exe -ArgumentList '-NoProfile -EncodedCommand $encodedChild' -NoNewWindow -PassThru
+`$child = Start-Process powershell.exe -ArgumentList $childArguments -NoNewWindow -PassThru
 Set-Content -LiteralPath '$childPid' -Value `$child.Id
 `$deadline = [datetime]::UtcNow.AddSeconds(10)
 while (!(Test-Path -LiteralPath '$grandchildPid')) {
     if ([datetime]::UtcNow -gt `$deadline) { throw 'Child fixture did not start.' }
     Start-Sleep -Milliseconds 50
 }
+Write-Host 'Stopping package fixture'
+Write-Warning 'Stop is not rollback'
 Set-Content -LiteralPath '$stop' -Value 'stop'
 `$child.WaitForExit()
 "@
 			$timer.Stop()
 			$run.Cancelled | Should -Be $true
 			$run.ExitCode | Should -BeNullOrEmpty
+			$output = [IO.File]::ReadAllText((Join-Path $ProcessRoot 'Tree.ps1.out')) +
+				[IO.File]::ReadAllText((Join-Path $ProcessRoot 'Tree.ps1.err'))
+			$output | Should -Match 'Stopping package fixture'
+			$output | Should -Match 'Stop is not rollback'
+			$output | Should -Not -Match '#< CLIXML|<Objs|<Obj '
 			$timer.Elapsed.TotalSeconds | Should -BeLessThan 30
 			Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Tree.pid'))) -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
 			Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $ProcessRoot 'Tree-grandchild.pid'))) -ErrorAction SilentlyContinue | Should -BeNullOrEmpty

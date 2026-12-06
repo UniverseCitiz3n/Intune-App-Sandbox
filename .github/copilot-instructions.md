@@ -38,6 +38,9 @@ Export-ModuleMember -Function $Public.Basename
 - `Initialize-SandboxCompanion.ps1` validates and copies the runtime assets, records the guest session context, and verifies a desktop shortcut.
 - `Runtime/SandboxOperations.psm1` validates source paths and requests, serializes operation state, and enforces a single active run.
 - `Runtime/Invoke-SandboxOperation.ps1` executes package entry points in a separate worker, captures output and exit status, and exports operation results.
+- Log streaming: the generated logon script calls `Register-SandboxLogSync.ps1` before Companion provisioning. It stages `Runtime/SandboxLogSync.psm1` and `Runtime/Start-SandboxLogSync.ps1` to `%ProgramData%\IntuneAppSandbox\LogSync` and starts the SYSTEM task `IntuneAppSandbox-LogSync`, which copies logs to `<package>\IntuneAppSandboxLogs\<yyyyMMdd-HHmmss>_<id8>`. Registration failure must stay non-fatal for the installation.
+- Log copies append from the destination length (the commit point), so restarts never duplicate or skip bytes. Truncation or recreation starts a `.genN` file; renames are followed by file ID. Never rewrite or delete an existing destination file.
+- Publishers call `Request-SandboxLogSync` (worker) or the inline equivalent (fallback runner) before writing the `.code` marker, `detection.csv`, or result exports. A missing log sync engine must be a silent no-op.
 - Do not move payload execution into WPF event handlers or start a nested Sandbox from inside the Companion.
 - Treat cancellation as interruption, not rollback. Do not claim a zero exit code proves Intune detection or successful installation.
 - Open optional IME/PSADT log folders only when they exist; do not imply this module installs or simulates IME.
@@ -51,10 +54,23 @@ Export-ModuleMember -Function $Public.Basename
 
 ## Testing and Documentation
 
-- [tests/Unit.Tests.ps1](tests/Unit.Tests.ps1) verifies staged assets, generated script parsing, runtime path validation, explicit uninstall selection, and launcher argument compatibility.
+- [tests/Unit.Tests.ps1](tests/Unit.Tests.ps1) verifies staged assets, generated script parsing, runtime path validation, explicit uninstall selection, launcher argument compatibility, and the log sync engine and registrar.
 - Run Pester with `Invoke-Pester .\tests\Unit.Tests.ps1`.
 - Parse generated scripts with Windows PowerShell 5.1 as well as the current `pwsh` CI lane.
 - Keep user documentation in [README.md](README.md) aligned with the actual WSB mapping permissions and guest runtime.
+- New files under `Configuration/` that CI must lint belong in the ScriptAnalyzer `$paths` list in [psgallery.yml](.github/workflows/psgallery.yml).
+
+## Validation with the test harness
+
+Unit tests run on the host and cannot prove Windows Sandbox behavior. Any change under `Configuration/` must also be validated with the sibling [Intune-App-Sandbox-test-harness](https://github.com/UniverseCitiz3n/Intune-App-Sandbox-test-harness) repository, checked out next to this one. This covers logon and pre-logon script generation, `Runtime/`, `Companion/`, WSB generation, and staged files. Every implementation plan for such a change must list these steps:
+
+1. Run `Invoke-Pester .\tests\Unit.Tests.ps1` on Windows PowerShell 5.1 and `pwsh`, then PSScriptAnalyzer with the CI exclusions.
+2. In the harness checkout, run `.\tests\Sandbox\Build.ps1 -ModuleSource <this repo>\Intune-App-Sandbox -Profile Core` (or `-Profile Companion` for Companion or runtime changes) and record the run ID.
+3. Run the guest smoke scripts through sandbox-mcp as described in the harness `tests\Sandbox\README.md`: check status and start the sandbox with networking off, then copy in, `Smoke.ps1`, `CompanionSmoke.ps1` for the Companion profile, and feature smokes such as `LogSyncSmoke.ps1`. Finish with copy out, collect app errors, and stop the sandbox.
+4. Run the harness `tests\Sandbox.Tests.ps1` with `$env:INTUNE_SANDBOX_MODULE_SOURCE` pointing at this repo's module folder.
+5. For changes that affect real WSB, scheduled-task, or mapped-folder behavior, also run a manual `Invoke-Test.ps1` end-to-end test with a disposable package. It requires an elevated `Add-SandboxShell` from the branch, which changes `C:\SandboxEnvironment` and HKCR, so get explicit user consent first.
+
+New runtime files must be added to the harness `Build.ps1` required-file lists in a paired harness pull request. Merge the module pull request first, because the harness lists fail against an older module.
 
 ## Development
 

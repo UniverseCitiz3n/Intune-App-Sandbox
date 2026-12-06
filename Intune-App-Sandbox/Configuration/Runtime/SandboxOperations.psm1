@@ -460,7 +460,33 @@ function Send-SandboxToast([string]$Message) {
     } catch { Write-Warning "Toast unavailable: $_" }
 }
 
+function Request-SandboxLogSync {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [ValidateRange(0, 60)][int]$TimeoutSeconds = 5,
+        [ValidatePattern('^(Global|Local)\\[\w.-]+$')][string]$EventPrefix = 'Global\IntuneAppSandboxLogSync'
+    )
+    $flush = $null
+    $flushed = $null
+    try {
+        if (![Threading.EventWaitHandle]::TryOpenExisting("$EventPrefix-Flush", [ref]$flush) -or
+            ![Threading.EventWaitHandle]::TryOpenExisting("$EventPrefix-Flushed", [ref]$flushed)) {
+            return $false
+        }
+        $null = $flushed.Reset()
+        $null = $flush.Set()
+        return $flushed.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))
+    } catch {
+        Write-Verbose "Log sync flush request failed: $($_.Exception.Message)"
+        return $false
+    } finally {
+        if ($flush) { $flush.Dispose() }
+        if ($flushed) { $flushed.Dispose() }
+    }
+}
+
 Export-ModuleMember -Function Write-SandboxJson, Read-SandboxJson, Resolve-SandboxPath, Resolve-SandboxOperation,
     Get-SandboxSession, Get-SandboxRunPath, ConvertTo-WindowsArgument, Test-SandboxAdministrator,
     New-SandboxEntryCommand, Invoke-SandboxProcess, Stop-SandboxProcessTree,
-    Start-SandboxOperation, Get-SandboxOperation, Stop-SandboxOperation, Send-SandboxToast
+    Start-SandboxOperation, Get-SandboxOperation, Stop-SandboxOperation, Send-SandboxToast, Request-SandboxLogSync

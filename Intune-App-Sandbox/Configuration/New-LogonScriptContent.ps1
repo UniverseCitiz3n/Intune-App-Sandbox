@@ -34,6 +34,8 @@ function New-LogonScriptContent {
         $FallbackResultPathLiteral = & $Quote "$SandboxDesktopPath\$PackageFolderName"
         $FallbackPowerShellLiteral = & $Quote "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
         $CompanionLauncherLiteral = & $Quote "$env:ProgramData\IntuneAppSandbox\App\Companion\Start-Companion.ps1"
+        $LogSyncRegistrarLiteral = & $Quote "$SandboxDesktopPath\bin\Register-SandboxLogSync.ps1"
+        $LogSyncPackageRootLiteral = & $Quote "$SandboxDesktopPath\$PackageFolderName"
         $ScheduledTaskUser = if ($Params.RunAsUser) { 'WDAGUtilityAccount' } else { 'SYSTEM' }
         $UseExecutableLiteral = if ($FileNameRun -eq 'Deploy-Application.exe') { '$true' } else { '$false' }
         $FallbackRunnerContent = @"
@@ -58,6 +60,22 @@ function New-LogonScriptContent {
     } catch {
         Write-Error "Installer execution failed: `$_" -ErrorAction Continue
     }
+    # Ask the log sync task to copy the final installer log lines before the result is published.
+    `$LogSyncFlush = `$null
+    `$LogSyncFlushed = `$null
+    try {
+        if ([Threading.EventWaitHandle]::TryOpenExisting('Global\IntuneAppSandboxLogSync-Flush', [ref]`$LogSyncFlush) -and
+            [Threading.EventWaitHandle]::TryOpenExisting('Global\IntuneAppSandboxLogSync-Flushed', [ref]`$LogSyncFlushed)) {
+            `$null = `$LogSyncFlushed.Reset()
+            `$null = `$LogSyncFlush.Set()
+            `$null = `$LogSyncFlushed.WaitOne(5000)
+        }
+    } catch {
+        Write-Warning "Log sync flush request failed: `$(`$_.Exception.Message)" -WarningAction Continue
+    } finally {
+        if (`$LogSyncFlush) { `$LogSyncFlush.Dispose() }
+        if (`$LogSyncFlushed) { `$LogSyncFlushed.Dispose() }
+    }
     New-Item -Path (Join-Path '$SandboxTempFolder' "`$ExitCode.code") -ItemType File -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path '$SandboxTempFolder' "`$ExitCode.code") -Destination `$ResultFolder -Force
     Get-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*,HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue |
@@ -77,6 +95,13 @@ param([ref]`$StartupHasError)
 
     if (!(Test-Path -LiteralPath $TempFolderLiteral -PathType Container)) {
         New-Item -Path $TempFolderLiteral -ItemType Directory -Force | Out-Null
+    }
+    try {
+        `$null = & $LogSyncRegistrarLiteral -PackageRoot $LogSyncPackageRootLiteral -UserTemp `$env:TEMP -DecodedRoot $TempFolderLiteral
+    } catch {
+        if (`$null -ne `$StartupHasError) { `$StartupHasError.Value = `$true }
+        Write-Warning "Log streaming is unavailable: `$(`$_.Exception.Message). Continuing without real-time log copies." -WarningAction Continue
+        [IO.File]::AppendAllText((Join-Path $TempFolderLiteral 'LogSyncStartup.log'), "`$([DateTime]::UtcNow.ToString('o')) Log streaming unavailable: `$_`r`n")
     }
     `$Initializer = $InitializerLiteral
     `$ContextPath = $ContextPathLiteral

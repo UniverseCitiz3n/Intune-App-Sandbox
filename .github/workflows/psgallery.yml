@@ -52,8 +52,11 @@ jobs:
           '.\Intune-App-Sandbox\Configuration\New-LogonScriptContent.ps1'
           '.\Intune-App-Sandbox\Configuration\New-PreLogonScriptContent.ps1'
           '.\Intune-App-Sandbox\Configuration\Initialize-SandboxCompanion.ps1'
+          '.\Intune-App-Sandbox\Configuration\Register-SandboxLogSync.ps1'
           '.\Intune-App-Sandbox\Configuration\Runtime\SandboxOperations.psm1'
           '.\Intune-App-Sandbox\Configuration\Runtime\Invoke-SandboxOperation.ps1'
+          '.\Intune-App-Sandbox\Configuration\Runtime\SandboxLogSync.psm1'
+          '.\Intune-App-Sandbox\Configuration\Runtime\Start-SandboxLogSync.ps1'
           '.\Intune-App-Sandbox\Configuration\Companion\Start-Companion.ps1'
         )
         $issues = foreach ($path in $paths) {

@@ -53,6 +53,8 @@ try {
     if ($cancelled -and !$failure) {
         $failure = 'The worker was stopped. Package changes are not rolled back; start a fresh Sandbox before another test.'
     }
+    # Copy the final installer log lines to the host before the result is published.
+    try { $null = Request-SandboxLogSync -TimeoutSeconds 5 } catch { Write-Verbose "Log sync flush request failed: $($_.Exception.Message)" }
     try {
         Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',

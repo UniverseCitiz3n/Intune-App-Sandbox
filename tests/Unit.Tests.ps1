@@ -10,10 +10,13 @@ Describe "CHECK CONFIGURATION FILES ARE PRESENT" {
 		'New-PreLogonScriptContent.ps1',
 		'New-ToastNotification.ps1',
 		'New-WSBConfig.ps1',
+		'Register-SandboxLogSync.ps1',
 		'Companion\Start-Companion.ps1',
 		'Companion\MainWindow.xaml',
 		'Runtime\SandboxOperations.psm1',
 		'Runtime\Invoke-SandboxOperation.ps1',
+		'Runtime\SandboxLogSync.psm1',
+		'Runtime\Start-SandboxLogSync.ps1',
 		'sandbox.ico',
 		'toast.xml'
 	)
@@ -37,7 +40,8 @@ Describe "HOST CONFIGURATION STAGING" {
 
 		& $module { Copy-SandboxConfiguration @args } $source $bin
 		foreach ($relative in 'Companion\Start-Companion.ps1','Companion\MainWindow.xaml',
-			'Runtime\SandboxOperations.psm1','Runtime\Invoke-SandboxOperation.ps1','Initialize-SandboxCompanion.ps1') {
+			'Runtime\SandboxOperations.psm1','Runtime\Invoke-SandboxOperation.ps1','Initialize-SandboxCompanion.ps1',
+			'Register-SandboxLogSync.ps1','Runtime\SandboxLogSync.psm1','Runtime\Start-SandboxLogSync.ps1') {
 			Test-Path -LiteralPath (Join-Path $bin $relative) -PathType Leaf | Should -Be $true
 		}
 
@@ -101,6 +105,25 @@ Describe "GENERATED SANDBOX LOGON SCRIPT" {
 		$ScriptContent | Should -Match 'Start-SandboxOperation -Action Install'
 	}
 
+	It "registers log streaming before Companion provisioning and flushes it before publishing the fallback result" {
+		$content = New-LogonScriptContent -Params $BaseParams
+		$registrar = $content.IndexOf("`$null = & 'C:\Users\WDAGUtilityAccount\Desktop\bin\Register-SandboxLogSync.ps1' -PackageRoot 'C:\Users\WDAGUtilityAccount\Desktop\Install-App' -UserTemp `$env:TEMP -DecodedRoot 'C:\Temp'")
+		$registrar | Should -BeGreaterThan -1
+		$registrar | Should -BeLessThan $content.IndexOf('$Initializer =')
+		$content | Should -Match 'Log streaming is unavailable'
+
+		$tokens = $null
+		$errors = $null
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($content,[ref]$tokens,[ref]$errors)
+		$runner = ($ast.FindAll({
+			param($node)
+			$node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Value -match '^\s*\$ErrorActionPreference'
+		},$true) | Select-Object -First 1).Value
+		$flush = $runner.IndexOf("TryOpenExisting('Global\IntuneAppSandboxLogSync-Flush'")
+		$flush | Should -BeGreaterThan -1
+		$flush | Should -BeLessThan $runner.IndexOf('New-Item -Path (Join-Path')
+	}
+
 	It "reports the package's native exit code from the fallback runner" {
 		$temp = Join-Path $TestDrive 'FallbackTemp'
 		$desktop = Join-Path $TestDrive 'FallbackDesktop'
@@ -138,6 +161,7 @@ Describe "GENERATED SANDBOX LOGON SCRIPT" {
 		[System.Management.Automation.Language.Parser]::ParseInput($ScriptContent,[ref]$tokens,[ref]$errors) | Out-Null
 		$errors | Should -BeNullOrEmpty
 		$ScriptContent | Should -Match "Install-Vendor''s App\.ps1"
+		$ScriptContent | Should -Match ([regex]::Escape("-PackageRoot 'C:\Users\WDAGUtilityAccount\Desktop\Vendor''s App'"))
 
 		$ast = [System.Management.Automation.Language.Parser]::ParseInput($ScriptContent,[ref]$tokens,[ref]$errors)
 		$setContent = $ast.FindAll({
@@ -564,7 +588,7 @@ Describe "WINDOWS SANDBOX STARTUP" {
 		}
 
 		function New-TestSandboxStartupFixture {
-			param([string]$Root, [switch]$FailProvisioning)
+			param([string]$Root, [switch]$FailProvisioning, [switch]$FailLogSync)
 
 			$desktop = Join-Path $Root 'Desktop'
 			$bin = Join-Path $desktop 'bin'
@@ -613,6 +637,13 @@ function Start-ScheduledTask {
 			Set-Content -LiteralPath (Join-Path $bin 'New-ToastNotification.ps1') -Value $helper -Encoding UTF8
 			$initializer = if ($FailProvisioning) { "throw 'provisioning fixture failure'" } else { '' }
 			Set-Content -LiteralPath (Join-Path $bin 'Initialize-SandboxCompanion.ps1') -Value $initializer -Encoding UTF8
+			$registrar = if ($FailLogSync) { "throw 'logsync fixture failure'" } else {
+				"[IO.File]::WriteAllText((Join-Path `$DecodedRoot 'logsync-registered.txt'), `"`$PackageRoot|`$UserTemp`")"
+			}
+			Set-Content -LiteralPath (Join-Path $bin 'Register-SandboxLogSync.ps1') -Encoding UTF8 -Value @(
+				'param([string]$PackageRoot, [string]$UserTemp, [string]$DecodedRoot)'
+				$registrar
+			)
 			$params = @{
 				ToastNotificationPath = $bin
 				ToastTitle = 'Intune App Sandbox'
@@ -633,6 +664,7 @@ function Start-ScheduledTask {
 				Desktop = $desktop
 				Work = $work
 				Temp = $temp
+				PackageFolder = $packageFolder
 				Command = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $preLogonPath)
 			}
 		}
@@ -759,6 +791,7 @@ function Start-ScheduledTask {
 		$result.ExitCode | Should -Be 0 -Because $result.Stderr
 		Test-Path -LiteralPath (Join-Path $fixture.Work 'initial-scheduled.txt') | Should -BeTrue
 		Test-Path -LiteralPath (Join-Path $fixture.Work 'companion-started.txt') | Should -BeTrue
+		Get-Content -LiteralPath (Join-Path $fixture.Work 'logsync-registered.txt') -Raw | Should -Be "$($fixture.PackageFolder)|$($fixture.Temp)"
 		Test-Path -LiteralPath (Join-Path $fixture.Desktop 'Intune-App-Sandbox-startup.log') | Should -BeFalse
 		@(Get-ChildItem -LiteralPath $fixture.Temp -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
 	}
@@ -773,7 +806,424 @@ function Start-ScheduledTask {
 		$transcript | Should -Match 'provisioning fixture failure'
 		$transcript | Should -Match 'fallback scheduled'
 		Get-Content -LiteralPath (Join-Path $fixture.Work 'CompanionProvisioning.log') -Raw | Should -Match 'provisioning fixture failure'
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'logsync-registered.txt') | Should -BeTrue
 		@(Get-ChildItem -LiteralPath $fixture.Temp -Filter 'Intune-App-Sandbox-startup-*.log').Count | Should -Be 0
+	}
+
+	It "reports log streaming registration failure while continuing the installation" {
+		$fixture = New-TestSandboxStartupFixture -Root (Join-Path $TestDrive 'LogSyncFailure') -FailLogSync
+		$result = Invoke-TestBootstrap -Command $fixture.Command -TempFolder $fixture.Temp
+		$result.ExitCode | Should -Be 0 -Because $result.Stderr
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'initial-scheduled.txt') | Should -BeTrue
+		Test-Path -LiteralPath (Join-Path $fixture.Work 'companion-started.txt') | Should -BeTrue
+		Get-Content -LiteralPath (Join-Path $fixture.Work 'LogSyncStartup.log') -Raw | Should -Match 'logsync fixture failure'
+		$transcript = Get-Content -LiteralPath (Join-Path $fixture.Desktop 'Intune-App-Sandbox-startup.log') -Raw
+		$transcript | Should -Match 'Log streaming is unavailable: logsync fixture failure'
+	}
+}
+
+Describe "SANDBOX LOG STREAMING" {
+	BeforeAll {
+		$RuntimeRoot = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Runtime'
+		$RegistrarPath = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Register-SandboxLogSync.ps1'
+		Import-Module (Join-Path $RuntimeRoot 'SandboxLogSync.psm1') -Force
+		Import-Module (Join-Path $RuntimeRoot 'SandboxOperations.psm1') -Force
+
+		function New-LogSyncFixture([string]$Name) {
+			$root = Join-Path $TestDrive $Name
+			$source = Join-Path $root 'Source'
+			$destination = Join-Path $root 'Destination'
+			$null = New-Item -ItemType Directory -Path $source, $destination -Force
+			$definition = @{ Label = 'Fixture'; Path = $source; Include = @('*.log', '*.lo_'); Recurse = $true }
+			[pscustomobject]@{
+				Root = $root
+				Source = $source
+				Destination = $destination
+				Log = Join-Path $root 'LogSync.log'
+				Sources = @(Get-SandboxLogSyncSource -Config @{ Sources = @($definition) })
+				State = New-SandboxLogSyncState -DestinationRoot $destination
+			}
+		}
+
+		function Invoke-FixtureCycle {
+			param($Fixture, [switch]$Force, [long]$MaxBytesPerCycle = 16MB)
+			Invoke-SandboxLogSyncCycle -State $Fixture.State -Sources $Fixture.Sources -DestinationRoot $Fixture.Destination `
+				-LogPath $Fixture.Log -Rescan -Force:$Force -MaxBytesPerCycle $MaxBytesPerCycle
+		}
+
+		function Get-CopiedText($Fixture, [string]$Relative) {
+			[IO.File]::ReadAllText((Join-Path $Fixture.Destination $Relative))
+		}
+
+		function Add-TestText([IO.Stream]$Stream, [string]$Text) {
+			$bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+			$Stream.Write($bytes, 0, $bytes.Length)
+			$Stream.Flush()
+		}
+	}
+
+	It "copies new UTF-8 and UTF-16 logs byte for byte" {
+		$fixture = New-LogSyncFixture 'Initial'
+		$utf8 = [byte[]]([Text.UTF8Encoding]::new($true).GetPreamble() + [Text.Encoding]::UTF8.GetBytes("Install started $([char]0x2713)`r`n"))
+		$utf16 = [byte[]]([Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes("PSADT $([char]0x0105) log`r`n"))
+		[IO.File]::WriteAllBytes((Join-Path $fixture.Source 'utf8.log'), $utf8)
+		[IO.File]::WriteAllBytes((Join-Path $fixture.Source 'utf16.log'), $utf16)
+		[IO.File]::WriteAllText((Join-Path $fixture.Source 'ignored.txt'), 'not a log')
+
+		$result = Invoke-FixtureCycle $fixture
+
+		$result.Errors | Should -Be 0
+		$result.Copied | Should -Be ($utf8.Length + $utf16.Length)
+		[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $fixture.Destination 'Fixture\utf8.log'))) | Should -Be ([Convert]::ToBase64String($utf8))
+		[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $fixture.Destination 'Fixture\utf16.log'))) | Should -Be ([Convert]::ToBase64String($utf16))
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\ignored.txt') | Should -BeFalse
+	}
+
+	It "copies appended text while the writer keeps the log open with <Share> sharing" -TestCases @(
+		@{ Share = 'Read' }
+		@{ Share = 'ReadWrite' }
+	) {
+		$fixture = New-LogSyncFixture "Writer-$Share"
+		$writer = [IO.FileStream]::new((Join-Path $fixture.Source 'app.log'), [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]$Share)
+		try {
+			Add-TestText $writer "first`r`n"
+			(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+			Add-TestText $writer "second`r`n"
+			$result = Invoke-FixtureCycle $fixture
+			$result.Errors | Should -Be 0
+			$result.Copied | Should -Be 8
+			Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "first`r`nsecond`r`n"
+		} finally {
+			$writer.Dispose()
+		}
+	}
+
+	It "discovers new files and nested folders on rescan and keeps their relative paths" {
+		$fixture = New-LogSyncFixture 'Nested'
+		[IO.File]::WriteAllText((Join-Path $fixture.Source 'root.log'), 'root')
+		$null = Invoke-FixtureCycle $fixture
+		$nested = Join-Path $fixture.Source 'Vendor\App'
+		$null = New-Item -ItemType Directory -Path $nested -Force
+		[IO.File]::WriteAllText((Join-Path $nested 'setup.log'), 'nested')
+
+		$result = Invoke-FixtureCycle $fixture
+
+		$result.Changed | Should -BeTrue
+		Get-CopiedText $fixture 'Fixture\root.log' | Should -Be 'root'
+		Get-CopiedText $fixture 'Fixture\Vendor\App\setup.log' | Should -Be 'nested'
+	}
+
+	It "keeps the copied generation and starts .gen2 when a log is truncated in place" {
+		$fixture = New-LogSyncFixture 'Truncate'
+		$path = Join-Path $fixture.Source 'app.log'
+		[IO.File]::WriteAllText($path, "generation one is longer`r`n")
+		$null = Invoke-FixtureCycle $fixture
+		$stream = [IO.FileStream]::new($path, [IO.FileMode]::Truncate, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+		try { Add-TestText $stream 'gen two' } finally { $stream.Dispose() }
+
+		$result = Invoke-FixtureCycle $fixture
+
+		$result.Errors | Should -Be 0
+		$result.Changed | Should -BeTrue
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "generation one is longer`r`n"
+		Get-CopiedText $fixture 'Fixture\app.gen2.log' | Should -Be 'gen two'
+		[IO.File]::ReadAllText($fixture.Log) | Should -Match 'truncated or replaced'
+	}
+
+	It "starts a new generation when a log is deleted and recreated" {
+		$fixture = New-LogSyncFixture 'Recreate'
+		$path = Join-Path $fixture.Source 'app.log'
+		[IO.File]::WriteAllText($path, 'old file')
+		$null = Invoke-FixtureCycle $fixture
+		[IO.File]::Delete($path)
+		[IO.File]::WriteAllText($path, 'old file, recreated')
+
+		$null = Invoke-FixtureCycle $fixture
+
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be 'old file'
+		Get-CopiedText $fixture 'Fixture\app.gen2.log' | Should -Be 'old file, recreated'
+		@($fixture.State.Entries.Values | Where-Object { $_.Missing }).Count | Should -Be 1
+	}
+
+	It "detects a log rewritten past the copied length through its tail anchor" {
+		$fixture = New-LogSyncFixture 'Regrow'
+		$path = Join-Path $fixture.Source 'app.log'
+		$header = 'H' * 32
+		[IO.File]::WriteAllText($path, "$header one")
+		$null = Invoke-FixtureCycle $fixture
+		$stream = [IO.FileStream]::new($path, [IO.FileMode]::Truncate, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+		try { Add-TestText $stream "$header two, rewritten" } finally { $stream.Dispose() }
+
+		$null = Invoke-FixtureCycle $fixture
+
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "$header one"
+		Get-CopiedText $fixture 'Fixture\app.gen2.log' | Should -Be "$header two, rewritten"
+	}
+
+	It "finishes a rotated log in its original copy and gives the replacement a new generation" {
+		$fixture = New-LogSyncFixture 'Rotate'
+		$path = Join-Path $fixture.Source 'app.log'
+		$rotated = Join-Path $fixture.Source 'app_20240101.lo_'
+		[IO.File]::WriteAllText($path, "part one`r`n")
+		$null = Invoke-FixtureCycle $fixture
+		[IO.File]::AppendAllText($path, "part two`r`n")
+		[IO.File]::Move($path, $rotated)
+		[IO.File]::WriteAllText($path, "fresh`r`n")
+
+		$result = Invoke-FixtureCycle $fixture
+
+		$result.Errors | Should -Be 0
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "part one`r`npart two`r`n"
+		Get-CopiedText $fixture 'Fixture\app.gen2.log' | Should -Be "fresh`r`n"
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\app_20240101.lo_') | Should -BeFalse
+		$entry = @($fixture.State.Entries.Values | Where-Object { $_.Path -eq $rotated })[0]
+		$entry.Aliases | Should -Contain $path
+	}
+
+	It "records an exclusively locked log as an error and catches up after the lock is released" {
+		$fixture = New-LogSyncFixture 'Locked'
+		$writer = [IO.FileStream]::new((Join-Path $fixture.Source 'app.log'), [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::None)
+		try {
+			Add-TestText $writer 'locked content'
+			$result = Invoke-FixtureCycle $fixture
+			$result.Errors | Should -Be 1
+			$result.Copied | Should -Be 0
+		} finally {
+			$writer.Dispose()
+		}
+		$entry = @($fixture.State.Entries.Values)[0]
+		$entry.Errors | Should -Be 1
+		$entry.LastError | Should -Not -BeNullOrEmpty
+		$entry.NextAttempt | Should -BeGreaterThan 0
+
+		$result = Invoke-FixtureCycle $fixture -Force
+
+		$result.Errors | Should -Be 0
+		$result.Copied | Should -Be 14
+		$entry.Errors | Should -Be 0
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be 'locked content'
+		[IO.File]::ReadAllText($fixture.Log) | Should -Match 'readable again'
+	}
+
+	It "resumes into the existing copy with a saved or fresh state without duplicating content" {
+		$fixture = New-LogSyncFixture 'Resume'
+		$path = Join-Path $fixture.Source 'app.log'
+		$statePath = Join-Path $fixture.Root 'state.json'
+		[IO.File]::WriteAllText($path, "one`r`n")
+		$null = Invoke-FixtureCycle $fixture
+		Save-SandboxLogSyncState -State $fixture.State -Path $statePath
+		[IO.File]::AppendAllText($path, "two`r`n")
+		$null = Invoke-FixtureCycle $fixture
+		[IO.File]::AppendAllText($path, "three`r`n")
+
+		$fixture.State = Read-SandboxLogSyncState -Path $statePath -DestinationRoot $fixture.Destination
+		$fixture.State.Entries.Count | Should -Be 1
+		$null = Invoke-FixtureCycle $fixture
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "one`r`ntwo`r`nthree`r`n"
+
+		[IO.File]::AppendAllText($path, "four`r`n")
+		$fixture.State = New-SandboxLogSyncState -DestinationRoot $fixture.Destination
+		$null = Invoke-FixtureCycle $fixture
+		Get-CopiedText $fixture 'Fixture\app.log' | Should -Be "one`r`ntwo`r`nthree`r`nfour`r`n"
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\app.gen2.log') | Should -BeFalse
+	}
+
+	It "lets a viewer keep the copied log open while new content is appended" {
+		$fixture = New-LogSyncFixture 'Viewer'
+		$path = Join-Path $fixture.Source 'app.log'
+		[IO.File]::WriteAllText($path, "before`r`n")
+		$null = Invoke-FixtureCycle $fixture
+		$viewer = [IO.FileStream]::new((Join-Path $fixture.Destination 'Fixture\app.log'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+		try {
+			[IO.File]::AppendAllText($path, "after`r`n")
+			(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+			[IO.StreamReader]::new($viewer).ReadToEnd() | Should -Be "before`r`nafter`r`n"
+		} finally {
+			$viewer.Dispose()
+		}
+	}
+
+	It "honours the per-cycle byte cap and catches up over later cycles" {
+		$fixture = New-LogSyncFixture 'Budget'
+		$bytes = [byte[]]::new(10000)
+		[Random]::new(16).NextBytes($bytes)
+		[IO.File]::WriteAllBytes((Join-Path $fixture.Source 'big.log'), $bytes)
+		$copied = [Collections.Generic.List[long]]::new()
+		do {
+			$result = Invoke-FixtureCycle $fixture -MaxBytesPerCycle 4096
+			$copied.Add($result.Copied)
+		} while ($result.Pending -and $copied.Count -lt 10)
+
+		($copied -join ',') | Should -Be '4096,4096,1808'
+		[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $fixture.Destination 'Fixture\big.log'))) | Should -Be ([Convert]::ToBase64String($bytes))
+	}
+
+	It "does not follow junctions or hard links out of a source folder" {
+		$fixture = New-LogSyncFixture 'Links'
+		$outside = Join-Path $fixture.Root 'Outside'
+		$junction = Join-Path $fixture.Source 'Escape'
+		$null = New-Item -ItemType Directory -Path $outside -Force
+		[IO.File]::WriteAllText((Join-Path $outside 'secret.log'), 'secret')
+		[IO.File]::WriteAllText((Join-Path $fixture.Source 'own.log'), 'own')
+		$null = New-Item -ItemType Junction -Path $junction -Value $outside
+		try {
+			$null = New-Item -ItemType HardLink -Path (Join-Path $fixture.Source 'linked.log') -Value (Join-Path $outside 'secret.log')
+
+			$result = Invoke-FixtureCycle $fixture
+
+			$result.Copied | Should -Be 3
+			Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\Escape') | Should -BeFalse
+			Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\linked.log') | Should -BeFalse
+		} finally {
+			[IO.Directory]::Delete($junction)
+		}
+	}
+
+	It "rejects relative configuration paths and invalid source labels" {
+		$configPath = Join-Path $TestDrive 'relative-config.json'
+		$config = @{ SchemaVersion = 1; DestinationRoot = 'Logs'; StatePath = 'C:\state.json'; LogPath = 'C:\LogSync.log'; InstallRoot = 'C:\LogSync' }
+		[IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json))
+
+		{ Read-SandboxLogSyncConfig -Path $configPath } | Should -Throw "*'DestinationRoot' must be an absolute path*"
+		{ Get-SandboxLogSyncSource -Config @{ Sources = @(@{ Label = '..\escape'; Path = 'C:\Logs' }) } } | Should -Throw '*label*invalid*'
+	}
+
+	It "returns false without waiting when no log sync engine answers a flush request" {
+		Request-SandboxLogSync -TimeoutSeconds 0 -EventPrefix "Local\LseAbsent-$([guid]::NewGuid().ToString('N'))" | Should -BeFalse
+
+		$prefix = "Local\LseSilent-$([guid]::NewGuid().ToString('N'))"
+		$flush = New-SandboxLogSyncSignal -Name "$prefix-Flush"
+		$flushed = New-SandboxLogSyncSignal -Name "$prefix-Flushed" -Mode ManualReset
+		try {
+			Request-SandboxLogSync -TimeoutSeconds 0 -EventPrefix $prefix | Should -BeFalse
+			$flush.WaitOne(0) | Should -BeTrue
+		} finally {
+			$flush.Dispose()
+			$flushed.Dispose()
+		}
+	}
+
+	It "acknowledges a flush request after copying the latest logs and writes the manifest" {
+		$root = Join-Path $TestDrive 'Engine'
+		$source = Join-Path $root 'Source'
+		$destination = Join-Path $root 'Destination'
+		$null = New-Item -ItemType Directory -Path $source, $destination -Force
+		$configPath = Join-Path $root 'config.json'
+		$sessionId = [guid]::NewGuid().ToString()
+		$config = [ordered]@{
+			SchemaVersion = 1
+			SessionId = $sessionId
+			DestinationRoot = $destination
+			StatePath = Join-Path $root 'state.json'
+			LogPath = Join-Path $root 'LogSync.log'
+			InstallRoot = $root
+			Created = [datetime]::UtcNow.ToString('o')
+			Sources = @(@{ Label = 'Fixture'; Path = $source; Include = @('*.log'); Recurse = $true })
+		}
+		[IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+		[IO.File]::WriteAllText((Join-Path $source 'before.log'), 'before')
+		$prefix = "Local\LseTest-$([guid]::NewGuid().ToString('N'))"
+		$arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ConfigPath "{1}" -EventPrefix {2} -PollMilliseconds 100 -MaxCycles 60' -f `
+			(Join-Path $RuntimeRoot 'Start-SandboxLogSync.ps1'), $configPath, $prefix
+		$process = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $arguments -WindowStyle Hidden -PassThru
+		$null = $process.Handle
+		try {
+			$probe = $null
+			$clock = [Diagnostics.Stopwatch]::StartNew()
+			while (![Threading.EventWaitHandle]::TryOpenExisting("$prefix-Flushed", [ref]$probe) -and !$process.HasExited -and $clock.Elapsed.TotalSeconds -lt 60) {
+				Start-Sleep -Milliseconds 50
+			}
+			$probe | Should -Not -BeNullOrEmpty -Because 'the log sync engine creates its signals at startup'
+			$probe.Dispose()
+			[IO.File]::WriteAllText((Join-Path $source 'during.log'), 'during')
+
+			Request-SandboxLogSync -TimeoutSeconds 10 -EventPrefix $prefix | Should -BeTrue
+
+			[IO.File]::ReadAllText((Join-Path $destination 'Fixture\during.log')) | Should -Be 'during'
+			$process.WaitForExit(30000) | Should -BeTrue
+			$process.ExitCode | Should -Be 0
+		} finally {
+			if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+		}
+		$manifest = [IO.File]::ReadAllText((Join-Path $destination '_LogSync\manifest.json')) | ConvertFrom-Json
+		$manifest.SessionId | Should -Be $sessionId
+		@($manifest.Files | ForEach-Object { $_.Destination }) | Should -Contain 'Fixture\before.log'
+	}
+
+	Context "Register-SandboxLogSync" {
+		BeforeAll {
+			Mock Register-ScheduledTask {}
+			Mock Start-ScheduledTask {}
+			Mock Stop-ScheduledTask {}
+			Mock Start-Process {}
+
+			function New-RegistrarFixture([string]$Name) {
+				$package = Join-Path $TestDrive "$Name\Install-App"
+				$install = Join-Path $TestDrive "$Name\LogSync"
+				$null = New-Item -ItemType Directory -Path $package, $install -Force
+				[pscustomobject]@{ Package = (Resolve-Path -LiteralPath $package).ProviderPath; Install = $install }
+			}
+		}
+
+		It "stages the runtime, replaces stale session files and registers a SYSTEM task without a time limit" {
+			$fixture = New-RegistrarFixture 'RegisterTask'
+			foreach ($name in 'state.json', 'LogSync.log', 'config.json') {
+				[IO.File]::WriteAllText((Join-Path $fixture.Install $name), 'stale')
+			}
+
+			$result = & $RegistrarPath -PackageRoot $fixture.Package -UserTemp 'C:\Users\WDAGUtilityAccount\AppData\Local\Temp' -InstallRoot $fixture.Install -WarningAction SilentlyContinue
+
+			$result.Mode | Should -Be 'ScheduledTask'
+			$result.TaskError | Should -BeNullOrEmpty
+			foreach ($name in 'SandboxLogSync.psm1', 'Start-SandboxLogSync.ps1') {
+				(Get-FileHash -LiteralPath (Join-Path $fixture.Install $name)).Hash | Should -Be (Get-FileHash -LiteralPath (Join-Path $RuntimeRoot $name)).Hash
+			}
+			Test-Path -LiteralPath (Join-Path $fixture.Install 'state.json') | Should -BeFalse
+			Test-Path -LiteralPath (Join-Path $fixture.Install 'LogSync.log') | Should -BeFalse
+			$config = Read-SandboxLogSyncConfig -Path $result.ConfigPath
+			$config.SessionId | Should -Be $result.SessionId
+			$config.DestinationRoot | Should -Be $result.DestinationRoot
+			$config.DestinationRoot | Should -Match ('^' + [regex]::Escape($fixture.Package) + '\\IntuneAppSandboxLogs\\\d{8}-\d{6}_[0-9a-f]{8}$')
+			$config.StatePath | Should -Be (Join-Path $fixture.Install 'state.json')
+			$config.UserTemp | Should -Be 'C:\Users\WDAGUtilityAccount\AppData\Local\Temp'
+			$config.DecodedRoot | Should -Be 'C:\Temp'
+			Test-Path -LiteralPath $config.DestinationRoot -PathType Container | Should -BeTrue
+			$expectedArguments = '*-File "{0}" -ConfigPath "{1}"' -f (Join-Path $fixture.Install 'Start-SandboxLogSync.ps1'), $result.ConfigPath
+			Should -Invoke Stop-ScheduledTask -Times 1 -Exactly
+			Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+				$TaskName -eq 'IntuneAppSandbox-LogSync' -and $Principal.UserId -eq 'SYSTEM' -and
+				$Settings.ExecutionTimeLimit -eq 'PT0S' -and @($Action)[0].Arguments -like $expectedArguments
+			}
+			Should -Invoke Start-ScheduledTask -Times 1 -Exactly
+			Should -Invoke Start-Process -Times 0 -Exactly
+		}
+
+		It "starts a hidden process when the SYSTEM task cannot be registered" {
+			Mock Register-ScheduledTask { throw 'Task Scheduler is unavailable' }
+			$fixture = New-RegistrarFixture 'RegisterFallback'
+
+			$result = & $RegistrarPath -PackageRoot $fixture.Package -InstallRoot $fixture.Install -WarningAction SilentlyContinue
+
+			$result.Mode | Should -Be 'Process'
+			$result.TaskError | Should -Match 'Task Scheduler is unavailable'
+			Should -Invoke Start-ScheduledTask -Times 0 -Exactly
+			Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
+				$WindowStyle -eq 'Hidden' -and (@($ArgumentList) -join ' ') -like '*Start-SandboxLogSync.ps1*'
+			}
+		}
+
+		It "creates a separate destination for every registration and rejects quoted paths" {
+			$fixture = New-RegistrarFixture 'RegisterTwice'
+			$first = & $RegistrarPath -PackageRoot $fixture.Package -InstallRoot $fixture.Install -WarningAction SilentlyContinue
+			[IO.File]::WriteAllText((Join-Path $first.DestinationRoot 'kept.log'), 'kept')
+
+			$second = & $RegistrarPath -PackageRoot $fixture.Package -InstallRoot $fixture.Install -WarningAction SilentlyContinue
+
+			$second.SessionId | Should -Not -Be $first.SessionId
+			$second.DestinationRoot | Should -Not -Be $first.DestinationRoot
+			[IO.File]::ReadAllText((Join-Path $first.DestinationRoot 'kept.log')) | Should -Be 'kept'
+			{ & $RegistrarPath -PackageRoot 'C:\Quoted"Folder' -InstallRoot $fixture.Install } | Should -Throw '*quotation marks*'
+		}
 	}
 }
 

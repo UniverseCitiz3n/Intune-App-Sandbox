@@ -17,6 +17,7 @@ A PowerShell module that enables you to pack and test [Win32 Content Prep Tool](
 - **Exit code capture** — Retrieve `$LASTEXITCODE` from script execution for validation
 - **Toast notifications** — Visual progress feedback inside the Sandbox
 - **Sandbox desktop companion** — Retry installation, test an explicit uninstall, and inspect run logs
+- **Real-time log streaming** — PSADT, Intune Management Extension, and temp logs are copied to the host package folder while the test runs
 
 ## 📋 Prerequisites
 
@@ -107,6 +108,38 @@ The VS Code extension can also launch `Invoke-Test.ps1` directly. Its `-PackageP
 
 ![Test](testsandbox.gif)
 
+### Real-time log streaming
+
+Before the Companion is provisioned, the Sandbox starts a background log copier as a SYSTEM scheduled task named `IntuneAppSandbox-LogSync`. About once per second it appends new log content to the mapped package folder on the host. You can follow installer logs in a host editor while the test runs, and they remain after the Sandbox closes.
+
+Each Sandbox session writes to its own folder, so earlier sessions are never overwritten:
+
+```
+📁 <package folder>\IntuneAppSandboxLogs\
+    📁 20240101-120000_1a2b3c4d\           # <start time>_<session id>
+        📁 PSADT-WindowsLogsSoftware\      # C:\Windows\Logs\Software (*.log, *.lo_, recursive)
+        📁 PSADT-ProgramData\              # C:\ProgramData\PSAppDeployToolkit\Logs (*.log, *.lo_, recursive)
+        📁 PSADT-Package\                  # C:\Temp\Logs in the decoded package (*.log, *.lo_, recursive)
+        📁 IME\                            # Intune Management Extension logs (*.log, recursive)
+        📁 WindowsTemp\                    # C:\Windows\Temp\*.log
+        📁 UserTemp\                       # The Sandbox user's %TEMP%\*.log
+        📁 _LogSync\                       # manifest.json and the copier's own LogSync.log
+```
+
+Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.
+
+- **Exact copies.** Bytes are appended unchanged, so UTF-8 and UTF-16 logs keep their encoding.
+- **Truncated or recreated logs.** If a log is truncated, overwritten, or deleted and recreated, the existing copy is kept unchanged and the new content goes to a new generation file such as `Setup.gen2.log`.
+- **Rotated logs.** When a log is renamed (for example a PSADT `.log` rotated to `.lo_`), the rest of its content is still appended to the original copy and the manifest records the new name. A new file at the original path gets a new generation file.
+- **Locked logs.** Files opened exclusively by a writer are retried with increasing delay (up to 30 seconds) and catch up once they can be read.
+- **Before results are published.** The installation worker asks the copier to flush and waits up to 5 seconds before it writes the `.code` marker, `detection.csv`, and the `IntuneAppSandboxResults` export. A missed flush only means the copy lags behind by up to one poll interval.
+- **Closing the Sandbox.** The final copy is best-effort. Closing the window stops the virtual machine immediately, so content written in the last second or so may be missing.
+- **Skipped files.** Hard-linked files and folders reached through junctions or symbolic links are skipped. A file whose host destination path exceeds the Windows path limit fails on its own without stopping other files; its error is recorded in the manifest.
+
+Log streaming is best-effort and never blocks the test. If it cannot start, the installation continues and `Intune-App-Sandbox-startup.log` on the Sandbox desktop reports `Log streaming is unavailable`.
+
+> **Before repacking:** IntuneWinAppUtil packs the whole folder. Delete or move `IntuneAppSandboxLogs`, `IntuneAppSandboxResults`, the `.code` marker, and `detection.csv` from the package folder before you pack it again.
+
 ### PSADT Package Support
 
 The module automatically detects PowerShell App Deployment Toolkit packages:
@@ -188,8 +221,9 @@ C:\SandboxEnvironment\
     ├── New-WSBConfig.ps1           # Sandbox config generator
     ├── New-LogonScriptContent.ps1  # Logon script generator
     ├── Initialize-SandboxCompanion.ps1
+    ├── Register-SandboxLogSync.ps1 # Starts real-time log streaming
     ├── Companion\                  # WPF window and launcher
-    ├── Runtime\                    # Shared guest operation runner
+    ├── Runtime\                    # Shared guest operation runner and log copier
     ├── New-ToastNotification.ps1   # Toast notification helper
     └── toast.xml                   # Toast notification template
 ```
@@ -201,6 +235,7 @@ C:\SandboxEnvironment\
 | Context menu not appearing | Run `Add-SandboxShell` as Administrator |
 | Sandbox won't start | Ensure Windows Sandbox feature is enabled |
 | Sandbox opens but the Companion or initial install does not start | Once the bootstrap runs, startup and Companion provisioning errors produce `Intune-App-Sandbox-startup.log` on the desktop; successful startup does not. A missing log does not prove success. Check installer results separately under `C:\ProgramData\IntuneAppSandbox\Runs`. After updating the scripts, start a new test from the context menu to regenerate the `.wsb` file. |
+| `IntuneAppSandboxLogs` is empty or stops growing | Check `Intune-App-Sandbox-startup.log` on the Sandbox desktop for `Log streaming is unavailable`, `_LogSync\LogSync.log` in the session folder, and `C:\ProgramData\IntuneAppSandbox\LogSync\LogSync.log` inside the Sandbox. Per-file errors such as locked or over-long paths are listed in `_LogSync\manifest.json`. |
 | Package fails to decode | Verify the `.intunewin` file is not corrupted |
 | Script not executing | Check that folder name matches script name |
 

@@ -243,7 +243,7 @@ function Invoke-SandboxProcess {
     param([Parameter(Mandatory)][string]$FilePath, [string]$ArgumentList,
           [Parameter(Mandatory)][string]$WorkingDirectory, [Parameter(Mandatory)][string]$StdoutPath,
           [Parameter(Mandatory)][string]$StderrPath, [Parameter(Mandatory)][string]$StopPath,
-          [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5), [string]$CombinedLogPath)
+          [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5))
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $FilePath
     $info.Arguments = $ArgumentList
@@ -255,7 +255,7 @@ function Invoke-SandboxProcess {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $info
     $result = [pscustomobject]@{ ExitCode = $null; Cancelled = $false; Interrupted = $false
-        CleanupUncertain = $false; Error = $null; OutputDetached = $false; CombinedLogError = $null }
+        CleanupUncertain = $false; Error = $null; OutputDetached = $false }
     $started = $false
     $stdout = $null
     $stderr = $null
@@ -266,8 +266,8 @@ function Invoke-SandboxProcess {
         $started = $true
         $startTime = $process.StartTime
         $streams = @(
-            @{ Reader = $process.StandardOutput; Writer = $stdout; Label = 'stdout'; Task = $process.StandardOutput.ReadLineAsync() },
-            @{ Reader = $process.StandardError; Writer = $stderr; Label = 'stderr'; Task = $process.StandardError.ReadLineAsync() }
+            @{ Reader = $process.StandardOutput; Writer = $stdout; Task = $process.StandardOutput.ReadLineAsync() },
+            @{ Reader = $process.StandardError; Writer = $stderr; Task = $process.StandardError.ReadLineAsync() }
         )
         $exited = $null
         while ($true) {
@@ -276,26 +276,15 @@ function Invoke-SandboxProcess {
             foreach ($stream in $streams) {
                 $wrote = $false
                 $lines = 0
-                $combined = [Text.StringBuilder]::new()
                 while ($stream.Task -and $stream.Task.IsCompleted -and $lines -lt 128) {
                     $line = $stream.Task.GetAwaiter().GetResult()
                     if ($null -eq $line) { $stream.Task = $null; continue }
                     $stream.Writer.WriteLine($line)
-                    if ($CombinedLogPath) { [void]$combined.Append('[').Append($stream.Label).Append('] ').AppendLine($line) }
                     $wrote = $true
                     $lines++
                     $stream.Task = $stream.Reader.ReadLineAsync()
                 }
-                if ($wrote) {
-                    $stream.Writer.Flush()
-                    if ($CombinedLogPath) {
-                        try { Write-SandboxCombinedLog -Path $CombinedLogPath -Text $combined.ToString() }
-                        catch {
-                            $result.CombinedLogError = $_.Exception.Message
-                            Write-Warning "Could not append to Companion log '$CombinedLogPath': $($result.CombinedLogError)"
-                        }
-                    }
-                }
+                if ($wrote) { $stream.Writer.Flush() }
             }
             if (!$result.Cancelled -and [IO.File]::Exists($StopPath)) {
                 $result.Cancelled = $true

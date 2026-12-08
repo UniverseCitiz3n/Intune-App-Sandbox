@@ -20,7 +20,6 @@ $interrupted = $false
 $cleanupUncertain = $false
 $outputDetached = $false
 $inventoryError = $null
-$combinedLogError = $null
 
 try {
     $operation = Resolve-SandboxOperation $session $request.Action $request.Source $request.UninstallScript $request.Parameters
@@ -41,14 +40,13 @@ try {
     $command = New-SandboxEntryCommand $operation $request.Action
     $run = Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList `
         -WorkingDirectory $operation.Root -StdoutPath "$runDir\stdout.log" -StderrPath "$runDir\stderr.log" `
-        -StopPath "$runDir\stop.request" -CombinedLogPath (Join-Path ([IO.Path]::GetDirectoryName($runDir)) 'Companion.log')
+        -StopPath "$runDir\stop.request"
     $cancelled = $run.Cancelled
     $interrupted = $run.Interrupted
     $cleanupUncertain = $run.CleanupUncertain
     $outputDetached = $run.OutputDetached
     $failure = $run.Error
     $exitCode = $run.ExitCode
-    $combinedLogError = $run.CombinedLogError
 } catch {
     $failure = $_.Exception.ToString()
     [IO.File]::AppendAllText("$runDir\stderr.log", "$failure`r`n", [Text.UTF8Encoding]::new($true))
@@ -78,7 +76,7 @@ try {
         Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
         Stage = $stage; ExitCode = $exitCode; Error = $failure; Cancelled = $cancelled; CleanupUncertain = $cleanupUncertain
         Inventory = if (!$inventoryError) { Join-Path $runDir 'detection.csv' } else { $null }
-        InventoryError = $inventoryError; CombinedLogError = $combinedLogError
+        InventoryError = $inventoryError
         Started = if (Test-Path "$runDir\status.json") { (Read-SandboxJson "$runDir\status.json").Started } else { $null }
         Completed = [datetime]::UtcNow.ToString('o')
         Stdout = "$runDir\stdout.log"; Stderr = "$runDir\stderr.log"

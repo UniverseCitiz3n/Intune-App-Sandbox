@@ -252,13 +252,13 @@ Describe "SANDBOX COMPANION RUNTIME" {
 		BeforeAll {
 			$ProcessRoot = Join-Path $TestDrive "Process's Root"
 			$null = New-Item -Path $ProcessRoot -ItemType Directory -Force
-			function Invoke-FixtureEntry([string]$Name, [string]$Body, [hashtable]$Arguments = @{}, [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5), [string]$CombinedLogPath) {
+			function Invoke-FixtureEntry([string]$Name, [string]$Body, [hashtable]$Arguments = @{}, [TimeSpan]$DrainTimeout = [TimeSpan]::FromSeconds(5)) {
 				$path = Join-Path $ProcessRoot $Name
 				Set-Content -LiteralPath $path -Value $Body
 				$command = New-SandboxEntryCommand ([pscustomobject]@{ Entry = $Name; Path = $path; Root = $ProcessRoot; Arguments = $Arguments }) Install
 				Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList -WorkingDirectory $ProcessRoot `
 					-StdoutPath (Join-Path $ProcessRoot "$Name.out") -StderrPath (Join-Path $ProcessRoot "$Name.err") `
-					-StopPath (Join-Path $ProcessRoot "$Name.stop") -DrainTimeout $DrainTimeout -CombinedLogPath $CombinedLogPath
+					-StopPath (Join-Path $ProcessRoot "$Name.stop") -DrainTimeout $DrainTimeout
 			}
 		}
 
@@ -295,28 +295,6 @@ Write-Output 'pipeline message'
 				$output | Should -Match $message
 			}
 			$output | Should -Not -Match '#< CLIXML|<Objs|<Obj '
-		}
-
-		It "appends stdout and stderr from consecutive operations to one Companion log" {
-			$log = Join-Path $ProcessRoot 'Companion.log'
-			$first = Invoke-FixtureEntry 'CombinedFirst.ps1' '[Console]::Out.WriteLine("first output"); [Console]::Error.WriteLine("first error")' -CombinedLogPath $log
-			$first.ExitCode | Should -Be 0
-			$before = [IO.File]::ReadAllText($log)
-			$second = Invoke-FixtureEntry 'CombinedSecond.ps1' '[Console]::Out.WriteLine("second output")' -CombinedLogPath $log
-			$second.ExitCode | Should -Be 0
-			$after = [IO.File]::ReadAllText($log)
-			$after.StartsWith($before) | Should -BeTrue
-			$after | Should -Match '\[stdout\] first output'
-			$after | Should -Match '\[stderr\] first error'
-			$after | Should -Match '\[stdout\] second output'
-		}
-
-		It "reports a Companion log write failure without aborting the package" {
-			$log = Join-Path $ProcessRoot 'MissingDirectory\Companion.log'
-			$run = Invoke-FixtureEntry 'CombinedFailure.ps1' 'Write-Output "completed"' -CombinedLogPath $log
-			$run.ExitCode | Should -Be 0
-			$run.CombinedLogError | Should -Not -BeNullOrEmpty
-			[IO.File]::ReadAllText((Join-Path $ProcessRoot 'CombinedFailure.ps1.out')) | Should -Match 'completed'
 		}
 
 		It "serializes concurrent Companion log writers without losing lines" {
@@ -541,6 +519,45 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 			}
 			(Read-SandboxJson (Join-Path $stateDir 'Session.json')).Stage | Should -Be $ExpectedSession
 			Test-Path -LiteralPath (Join-Path $runs 'Active.json') | Should -Be $GateExists
+		} finally { $env:ProgramData = $oldProgramData }
+	}
+
+	It "keeps initial install output in run files and out of the operation timeline" {
+		$runId = [guid]::NewGuid()
+		$base = Join-Path $TestDrive 'StreamWorkerProgramData'
+		$runs = Join-Path $base 'IntuneAppSandbox\Runs'
+		$runDir = Join-Path $runs $runId.ToString()
+		$stateDir = Join-Path $base 'IntuneAppSandbox\State'
+		$null = New-Item -ItemType Directory -Path $runDir, $stateDir -Force
+		$entry = Join-Path $FixtureRoot 'StreamInstall.ps1'
+		Set-Content -LiteralPath $entry -Value '[Console]::Out.WriteLine("package output"); [Console]::Error.WriteLine("package error")'
+		$session = [pscustomobject]@{ SessionId = [guid]::NewGuid().ToString(); Stage = 'Ready'
+			OriginalRoot = $TestDrive; LastRunId = $null }
+		Write-SandboxJson (Join-Path $runs 'Active.json') $runId.ToString()
+		Write-SandboxJson (Join-Path $runDir 'request.json') @{
+			SessionId = $session.SessionId; RunId = $runId.ToString(); Action = 'Install'
+			Source = 'Decoded'; Initial = $true
+		}
+		Mock Get-SandboxRunPath { $runDir }
+		Mock Get-SandboxSession { $session }
+		Mock Resolve-SandboxOperation {
+			[pscustomobject]@{ Entry = 'StreamInstall.ps1'; Path = $entry; Root = $FixtureRoot; Arguments = @{} }
+		}
+		Mock Get-ItemProperty { throw 'Inventory unavailable in test' }
+		Mock Send-SandboxToast {}
+		$workerPath = Join-Path $PSScriptRoot '..\Intune-App-Sandbox\Configuration\Runtime\Invoke-SandboxOperation.ps1'
+		$worker = [IO.File]::ReadAllText($workerPath) -replace "(?m)^Import-Module .*?\r?\n", ''
+		$oldProgramData = $env:ProgramData
+		try {
+			$env:ProgramData = $base
+			& ([scriptblock]::Create($worker)) -RunId $runId
+			(Read-SandboxJson (Join-Path $runDir 'result.json')).Stage | Should -Be 'Completed'
+			[IO.File]::ReadAllText((Join-Path $runDir 'stdout.log')) | Should -Match 'package output'
+			[IO.File]::ReadAllText((Join-Path $runDir 'stderr.log')) | Should -Match 'package error'
+			$timeline = [IO.File]::ReadAllText((Join-Path $runs 'Companion.log'))
+			$timeline | Should -Match 'Running:'
+			$timeline | Should -Match 'Finished: stage=Completed'
+			$timeline | Should -Not -Match 'package output|package error'
 		} finally { $env:ProgramData = $oldProgramData }
 	}
 
@@ -970,7 +987,7 @@ Describe "SANDBOX LOG STREAMING" {
 		Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\ignored.txt') | Should -BeFalse
 	}
 
-	It "streams one append-only Companion log for consecutive runs without copying run records or inventory" {
+	It "streams the Companion timeline and per-run output without copying other run records" {
 		$fixture = New-LogSyncFixture 'CompanionRuns'
 		$source = @(Get-SandboxLogSyncSource -Config @{ InstallRoot = (Join-Path $fixture.Root 'LogSync') } |
 			Where-Object Label -eq 'CompanionRuns')
@@ -980,20 +997,28 @@ Describe "SANDBOX LOG STREAMING" {
 		$fixture.Sources = $source
 		$first = Join-Path $fixture.Source 'first-run'
 		$null = New-Item -ItemType Directory -Path $first -Force
-		[IO.File]::WriteAllText((Join-Path $fixture.Source 'Companion.log'), "Install Original`r`ninitial output`r`n")
+		[IO.File]::WriteAllText((Join-Path $fixture.Source 'Companion.log'), "Install Original`r`n")
+		[IO.File]::WriteAllText((Join-Path $first 'stdout.log'), "initial output`r`n")
+		[IO.File]::WriteAllText((Join-Path $first 'stderr.log'), "initial error`r`n")
 		[IO.File]::WriteAllText((Join-Path $first 'operation.log'), 'not streamed')
 		[IO.File]::WriteAllText((Join-Path $first 'request.json'), 'private request')
 		[IO.File]::WriteAllText((Join-Path $first 'detection.csv'), 'private inventory')
 		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
-		[IO.File]::AppendAllText((Join-Path $fixture.Source 'Companion.log'), "later output`r`n")
+		[IO.File]::AppendAllText((Join-Path $first 'stdout.log'), "later output`r`n")
 		$second = Join-Path $fixture.Source 'second-run'
 		$null = New-Item -ItemType Directory -Path $second -Force
-		[IO.File]::AppendAllText((Join-Path $fixture.Source 'Companion.log'), "Uninstall Decoded`r`nuninstall error`r`nStop requested`r`n")
+		[IO.File]::AppendAllText((Join-Path $fixture.Source 'Companion.log'), "Uninstall Decoded`r`nStop requested`r`n")
+		[IO.File]::WriteAllText((Join-Path $second 'stdout.log'), "uninstall output`r`n")
+		[IO.File]::WriteAllText((Join-Path $second 'stderr.log'), "uninstall error`r`n")
 		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
 		$fixture.State = New-SandboxLogSyncState -DestinationRoot $fixture.Destination
 		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
-		Get-CopiedText $fixture 'CompanionRuns\Companion.log' | Should -Be "Install Original`r`ninitial output`r`nlater output`r`nUninstall Decoded`r`nuninstall error`r`nStop requested`r`n"
-		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run') | Should -BeFalse
+		Get-CopiedText $fixture 'CompanionRuns\Companion.log' | Should -Be "Install Original`r`nUninstall Decoded`r`nStop requested`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\first-run\stdout.log' | Should -Be "initial output`r`nlater output`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\first-run\stderr.log' | Should -Be "initial error`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\second-run\stdout.log' | Should -Be "uninstall output`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\second-run\stderr.log' | Should -Be "uninstall error`r`n"
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run\operation.log') | Should -BeFalse
 		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run\request.json') | Should -BeFalse
 		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run\detection.csv') | Should -BeFalse
 	}

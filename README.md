@@ -126,14 +126,17 @@ Each Sandbox session writes to its own folder, so earlier sessions are never ove
             📁 WindowsTemp\                 # C:\Windows\Temp\*.log
             📁 UserTemp\                    # The Sandbox user's %TEMP%\*.log
             📁 CompanionRuns\
-                📄 Companion.log            # all Companion runs in this Sandbox session
+                📄 Companion.log            # operation timeline for this Sandbox session
+                📁 <run-id>\
+                    📄 stdout.log            # captured output for this run
+                    📄 stderr.log            # captured errors for this run
             📁 _LogSync\                    # manifest.json and the copier's own LogSync.log
     📁 IntuneAppSandboxResults\
         📁 20261208-123456-789_Install\
 ```
 
 Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.
-All Companion runs in one Sandbox session append to `CompanionRuns\Companion.log`. Timestamped entries identify each run's action, source, entry point, execution context, stop requests, and outcome; captured lines are labelled `stdout` or `stderr`. The Companion keeps separate guest-local run files for its live view, and result exports retain their per-run diagnostic copies. Run request data and inventory files are not included in the streamed Companion log. Installer and IME logs remain separate byte-exact copies. Logs may contain sensitive installer output; protect the mapped package folder accordingly.
+All Companion runs in one Sandbox session append operation events to `CompanionRuns\Companion.log`. Timestamped entries identify each run's action, source, entry point, execution context, stop requests, and outcome. Captured stdout and stderr are streamed separately under `CompanionRuns\<run-id>\`, including for the initial install. The Companion uses the guest-local run files for its live view, and result exports retain their per-run diagnostic copies. Other run records, including request data and inventory files, are not streamed. Installer and IME logs remain separate byte-exact copies. Logs may contain sensitive installer output; protect the mapped package folder accordingly.
 
 - **Exact copies.** Bytes are appended unchanged, so UTF-8 and UTF-16 logs keep their encoding.
 - **Truncated or recreated logs.** If a log is truncated, overwritten, or deleted and recreated, the existing copy is kept unchanged and the new content goes to a new generation file such as `Setup.gen2.log`.

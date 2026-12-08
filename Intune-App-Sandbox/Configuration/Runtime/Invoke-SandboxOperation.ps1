@@ -97,7 +97,9 @@ try {
         }
         Send-SandboxToast "Initial installation finished: $stage (exit $exitCode)"
     } else {
-        $export = Join-Path $session.OriginalRoot "Test artefacts\IntuneAppSandboxResults\$($session.SessionId)\$RunId"
+        $submitted = ([datetime]$request.Submitted).ToUniversalTime()
+        $runFolder = '{0}_{1}' -f $submitted.ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture), $request.Action
+        $export = Join-Path $session.OriginalRoot "Test artefacts\IntuneAppSandboxResults\$runFolder"
         try {
             $null = [IO.Directory]::CreateDirectory($export)
             $result.ExportPath = $export

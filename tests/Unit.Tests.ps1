@@ -501,7 +501,7 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 		Write-SandboxJson (Join-Path $runs 'Active.json') $runId.ToString()
 		Write-SandboxJson (Join-Path $runDir 'request.json') @{
 			SessionId = $session.SessionId; RunId = $runId.ToString(); Action = 'Install'
-			Source = 'Original'; Initial = $false
+			Source = 'Original'; Initial = $false; Submitted = '2026-12-08T12:34:56.789Z'
 		}
 		Write-SandboxJson (Join-Path $runDir 'status.json') @{ Stage = 'Scheduled' }
 		Mock Get-SandboxRunPath { $runDir }
@@ -536,7 +536,7 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 			} else {
 				$result.ExitCode | Should -Be 0
 				$log | Should -Match 'exitCode=0'
-				$result.ExportPath | Should -Be (Join-Path $TestDrive "Test artefacts\IntuneAppSandboxResults\$($session.SessionId)\$runId")
+				$result.ExportPath | Should -Be (Join-Path $TestDrive 'Test artefacts\IntuneAppSandboxResults\20261208-123456-789_Install')
 				Test-Path -LiteralPath $result.ExportPath -PathType Container | Should -BeTrue
 			}
 			(Read-SandboxJson (Join-Path $stateDir 'Session.json')).Stage | Should -Be $ExpectedSession

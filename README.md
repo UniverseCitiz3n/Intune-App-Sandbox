@@ -96,7 +96,7 @@ The companion can run from **decoded files in `C:\Temp`** or from the **original
 
 For standard packages, uninstall requires you to select a package-local `.ps1` uninstall script. PSADT v3/v4 uninstall is offered only when the detected toolkit entry point declares its `DeploymentType` parameter. Registry `UninstallString` values are inventory data only and are never run automatically.
 
-Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported under `Test artefacts` in the mapped package folder, with results in `IntuneAppSandboxResults\<session>\<run>`. The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
+Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported under `Test artefacts` in the mapped package folder, with each result run in a single-level `IntuneAppSandboxResults\<yyyyMMdd-HHmmss-fff>_<action>` folder (UTC). The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
 
 The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
 
@@ -129,8 +129,7 @@ Each Sandbox session writes to its own folder, so earlier sessions are never ove
                 📄 Companion.log            # all Companion runs in this Sandbox session
             📁 _LogSync\                    # manifest.json and the copier's own LogSync.log
     📁 IntuneAppSandboxResults\
-        📁 <session>\
-            📁 <run>\
+        📁 20261208-123456-789_Install\
 ```
 
 Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.

@@ -181,9 +181,13 @@ try {
             if ($null -ne $result.ExitCode) {
                 $controls.Outcome.Text = "$($result.Action) from $($result.Source)    Exit code: $($result.ExitCode)    $($result.Stage)"
                 if ($result.ExportError) { $controls.Outcome.Text += "    Results export failed: $($result.ExportError)" }
+                if ($result.CombinedLogError) { $controls.Outcome.Text += "    Companion log failed: $($result.CombinedLogError)" }
                 if ($result.InventoryError) { $controls.Outcome.Text += "    Inventory unavailable: $($result.InventoryError)" }
                 if ($result.InventoryExportError) { $controls.Outcome.Text += "    Inventory export failed: $($result.InventoryExportError)" }
-            } elseif ($result.Error) { $controls.Outcome.Text = "$($result.Stage): $($result.Error)" }
+            } elseif ($result.Error) {
+                $controls.Outcome.Text = "$($result.Stage): $($result.Error)"
+                if ($result.CombinedLogError) { $controls.Outcome.Text += "    Companion log failed: $($result.CombinedLogError)" }
+            }
             if ($result.Stage -in 'Interrupted','Unknown') { $state.Session.Stage = $result.Stage }
             if (!$state.LogRuns.Contains($state.ActiveId)) { [void]$state.LogRuns.Add($state.ActiveId) }
             $state.Busy = $result.Stage -in 'Scheduled','Running'
@@ -199,9 +203,13 @@ try {
                     if ($null -ne $result.ExitCode) {
                         $controls.Outcome.Text = "$($result.Action) from $($result.Source)    Exit code: $($result.ExitCode)    $($result.Stage)"
                         if ($result.ExportError) { $controls.Outcome.Text += "    Results export failed: $($result.ExportError)" }
+                        if ($result.CombinedLogError) { $controls.Outcome.Text += "    Companion log failed: $($result.CombinedLogError)" }
                         if ($result.InventoryError) { $controls.Outcome.Text += "    Inventory unavailable: $($result.InventoryError)" }
                         if ($result.InventoryExportError) { $controls.Outcome.Text += "    Inventory export failed: $($result.InventoryExportError)" }
-                    } elseif ($result.Error) { $controls.Outcome.Text = "$($result.Stage): $($result.Error)" }
+                    } elseif ($result.Error) {
+                        $controls.Outcome.Text = "$($result.Stage): $($result.Error)"
+                        if ($result.CombinedLogError) { $controls.Outcome.Text += "    Companion log failed: $($result.CombinedLogError)" }
+                    }
                     $lastRunId = [guid]$state.Session.LastRunId
                     if (!$state.LogRuns.Contains($lastRunId)) { [void]$state.LogRuns.Add($lastRunId) }
                 }

@@ -296,7 +296,7 @@ function Get-SandboxLogSyncSource {
             @{ Label = 'IME'; Path = Join-Path $programData 'Microsoft\IntuneManagementExtension\Logs'; Include = @('*.log'); Recurse = $true }
             @{ Label = 'WindowsTemp'; Path = Join-Path $windows 'Temp'; Include = @('*.log'); Recurse = $false }
             @{ Label = 'UserTemp'; Path = $Config['UserTemp']; Include = @('*.log'); Recurse = $false }
-            @{ Label = 'CompanionRuns'; Path = Join-Path $programData 'IntuneAppSandbox\Runs'; Include = @('operation.log', 'stop.log', 'stdout.log', 'stderr.log'); Recurse = $true }
+            @{ Label = 'CompanionRuns'; Path = Join-Path $programData 'IntuneAppSandbox\Runs'; Include = @('Companion.log'); Recurse = $false }
             @{ Label = '_LogSync'; Path = $Config['InstallRoot']; Include = @('LogSync.log'); Recurse = $false }
         )
     }

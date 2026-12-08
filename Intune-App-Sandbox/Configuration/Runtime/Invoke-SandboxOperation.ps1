@@ -18,7 +18,9 @@ $failure = $null
 $cancelled = $false
 $interrupted = $false
 $cleanupUncertain = $false
+$outputDetached = $false
 $inventoryError = $null
+$combinedLogError = $null
 
 try {
     $operation = Resolve-SandboxOperation $session $request.Action $request.Source $request.UninstallScript $request.Parameters
@@ -39,12 +41,14 @@ try {
     $command = New-SandboxEntryCommand $operation $request.Action
     $run = Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList `
         -WorkingDirectory $operation.Root -StdoutPath "$runDir\stdout.log" -StderrPath "$runDir\stderr.log" `
-        -StopPath "$runDir\stop.request"
+        -StopPath "$runDir\stop.request" -CombinedLogPath (Join-Path ([IO.Path]::GetDirectoryName($runDir)) 'Companion.log')
     $cancelled = $run.Cancelled
     $interrupted = $run.Interrupted
     $cleanupUncertain = $run.CleanupUncertain
+    $outputDetached = $run.OutputDetached
     $failure = $run.Error
     $exitCode = $run.ExitCode
+    $combinedLogError = $run.CombinedLogError
 } catch {
     $failure = $_.Exception.ToString()
     [IO.File]::AppendAllText("$runDir\stderr.log", "$failure`r`n", [Text.UTF8Encoding]::new($true))
@@ -54,7 +58,7 @@ try {
     if ($cancelled -and !$failure) {
         $failure = 'The worker was stopped. Package changes are not rolled back; start a fresh Sandbox before another test.'
     }
-    Write-SandboxOperationLog "$runDir\operation.log" "Finished: stage=$stage exitCode=$exitCode cancelled=$cancelled cleanupUncertain=$cleanupUncertain error=$failure"
+    Write-SandboxOperationLog "$runDir\operation.log" "Finished: stage=$stage exitCode=$exitCode cancelled=$cancelled cleanupUncertain=$cleanupUncertain outputDetached=$outputDetached error=$failure"
     # Copy the final installer log lines to the host before the result is published.
     try { $null = Request-SandboxLogSync -TimeoutSeconds 5 } catch { Write-Verbose "Log sync flush request failed: $($_.Exception.Message)" }
     try {
@@ -74,7 +78,7 @@ try {
         Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
         Stage = $stage; ExitCode = $exitCode; Error = $failure; Cancelled = $cancelled; CleanupUncertain = $cleanupUncertain
         Inventory = if (!$inventoryError) { Join-Path $runDir 'detection.csv' } else { $null }
-        InventoryError = $inventoryError
+        InventoryError = $inventoryError; CombinedLogError = $combinedLogError
         Started = if (Test-Path "$runDir\status.json") { (Read-SandboxJson "$runDir\status.json").Started } else { $null }
         Completed = [datetime]::UtcNow.ToString('o')
         Stdout = "$runDir\stdout.log"; Stderr = "$runDir\stderr.log"

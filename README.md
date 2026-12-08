@@ -125,7 +125,8 @@ Each Sandbox session writes to its own folder, so earlier sessions are never ove
             📁 IME\                         # Intune Management Extension logs (*.log, recursive)
             📁 WindowsTemp\                 # C:\Windows\Temp\*.log
             📁 UserTemp\                    # The Sandbox user's %TEMP%\*.log
-            📁 CompanionRuns\<run id>\      # operation.log, stop.log, stdout.log and stderr.log
+            📁 CompanionRuns\
+                📄 Companion.log            # all Companion runs in this Sandbox session
             📁 _LogSync\                    # manifest.json and the copier's own LogSync.log
     📁 IntuneAppSandboxResults\
         📁 <session>\
@@ -133,7 +134,7 @@ Each Sandbox session writes to its own folder, so earlier sessions are never ove
 ```
 
 Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.
-Each Companion run's `operation.log` records its action, source, entry point, execution context, and outcome; `stop.log` records a stop request. Initial installation and subsequent decoded or original-folder installs and uninstalls have separate run IDs. Captured output and errors stream in `stdout.log` and `stderr.log`. Run request data and inventory files are not included in this stream. Logs may contain sensitive installer output; protect the mapped package folder accordingly.
+All Companion runs in one Sandbox session append to `CompanionRuns\Companion.log`. Timestamped entries identify each run's action, source, entry point, execution context, stop requests, and outcome; captured lines are labelled `stdout` or `stderr`. The Companion keeps separate guest-local run files for its live view, and result exports retain their per-run diagnostic copies. Run request data and inventory files are not included in the streamed Companion log. Installer and IME logs remain separate byte-exact copies. Logs may contain sensitive installer output; protect the mapped package folder accordingly.
 
 - **Exact copies.** Bytes are appended unchanged, so UTF-8 and UTF-16 logs keep their encoding.
 - **Truncated or recreated logs.** If a log is truncated, overwritten, or deleted and recreated, the existing copy is kept unchanged and the new content goes to a new generation file such as `Setup.gen2.log`.

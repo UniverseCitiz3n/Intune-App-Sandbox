@@ -47,6 +47,7 @@ $config = [ordered]@{
     LogPath         = Join-Path $InstallRoot 'LogSync.log'
     InstallRoot     = $InstallRoot
     DecodedRoot     = $DecodedRoot
+    OriginalRoot    = $PackageRoot
     UserTemp        = $UserTemp
     Created         = [datetime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
 }

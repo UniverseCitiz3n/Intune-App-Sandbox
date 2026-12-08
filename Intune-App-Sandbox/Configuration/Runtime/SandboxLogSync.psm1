@@ -272,7 +272,7 @@ function Read-SandboxLogSyncConfig {
     foreach ($key in 'DestinationRoot', 'StatePath', 'LogPath', 'InstallRoot') {
         if (!(Test-LogSyncAbsolutePath ([string]$config[$key]))) { throw "The log sync configuration value '$key' must be an absolute path." }
     }
-    foreach ($key in 'DecodedRoot', 'UserTemp') {
+    foreach ($key in 'DecodedRoot', 'OriginalRoot', 'UserTemp') {
         if (![string]::IsNullOrWhiteSpace([string]$config[$key]) -and !(Test-LogSyncAbsolutePath ([string]$config[$key]))) {
             throw "The log sync configuration value '$key' must be an absolute path."
         }
@@ -292,9 +292,11 @@ function Get-SandboxLogSyncSource {
             @{ Label = 'PSADT-WindowsLogsSoftware'; Path = Join-Path $windows 'Logs\Software'; Include = $psadt; Recurse = $true }
             @{ Label = 'PSADT-ProgramData'; Path = Join-Path $programData 'PSAppDeployToolkit\Logs'; Include = $psadt; Recurse = $true }
             @{ Label = 'PSADT-Package'; Path = $(if ($Config['DecodedRoot']) { Join-Path $Config['DecodedRoot'] 'Logs' }); Include = $psadt; Recurse = $true }
+            @{ Label = 'PSADT-OriginalPackage'; Path = $(if ($Config['OriginalRoot']) { Join-Path $Config['OriginalRoot'] 'Logs' }); Include = $psadt; Recurse = $true }
             @{ Label = 'IME'; Path = Join-Path $programData 'Microsoft\IntuneManagementExtension\Logs'; Include = @('*.log'); Recurse = $true }
             @{ Label = 'WindowsTemp'; Path = Join-Path $windows 'Temp'; Include = @('*.log'); Recurse = $false }
             @{ Label = 'UserTemp'; Path = $Config['UserTemp']; Include = @('*.log'); Recurse = $false }
+            @{ Label = 'CompanionRuns'; Path = Join-Path $programData 'IntuneAppSandbox\Runs'; Include = @('operation.log', 'stop.log', 'stdout.log', 'stderr.log'); Recurse = $true }
             @{ Label = '_LogSync'; Path = $Config['InstallRoot']; Include = @('LogSync.log'); Recurse = $false }
         )
     }

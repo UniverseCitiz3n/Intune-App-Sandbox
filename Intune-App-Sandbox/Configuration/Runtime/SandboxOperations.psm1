@@ -335,6 +335,16 @@ function Test-SandboxAdministrator {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Write-SandboxOperationLog {
+    param([string]$Path, [string]$Message)
+    try {
+        $line = '{0} {1}' -f [datetime]::UtcNow.ToString('o'), $Message
+        [IO.File]::AppendAllText($Path, $line + "`r`n", [Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Warning "Could not write operation log '$Path': $($_.Exception.Message)"
+    }
+}
+
 function Start-SandboxOperation {
     param([Parameter(Mandatory)][ValidateSet('Install','Uninstall')]$Action,
           [Parameter(Mandatory)][ValidateSet('Decoded','Original')]$Source,
@@ -348,7 +358,7 @@ function Start-SandboxOperation {
         if ($s.Identity -eq 'SYSTEM' -and !(Test-SandboxAdministrator)) {
             throw [UnauthorizedAccessException]::new('Administrator approval is required to schedule this SYSTEM operation.')
         }
-        $null = Resolve-SandboxOperation $s $Action $Source $UninstallScript $Parameters
+        $operation = Resolve-SandboxOperation $s $Action $Source $UninstallScript $Parameters
     } catch {
         if ($Initial) {
             $s.Stage = 'Ready'
@@ -373,6 +383,7 @@ function Start-SandboxOperation {
             Initial = $Initial.IsPresent; Submitted = [datetime]::UtcNow.ToString('o') }
         Write-SandboxJson "$dir\request.json" $request
         Write-SandboxJson "$dir\status.json" @{ Stage = 'Scheduled' }
+        Write-SandboxOperationLog "$dir\operation.log" "Scheduled: run=$id action=$Action source=$Source entry=$($operation.Entry) identity=$($s.Identity) initial=$($Initial.IsPresent)"
         $worker = Join-Path $PSScriptRoot 'Invoke-SandboxOperation.ps1'
         $argsLine = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$worker`" -RunId $id"
         if ($Initial -or $s.Identity -eq 'SYSTEM') {
@@ -391,6 +402,7 @@ function Start-SandboxOperation {
         }
     } catch {
         if ([IO.Directory]::Exists($dir)) {
+            Write-SandboxOperationLog "$dir\operation.log" "Scheduling failed: $($_.Exception.Message)"
             Write-SandboxJson "$dir\result.json" @{
                 SchemaVersion = 1; SessionId = $s.SessionId; RunId = $id.ToString()
                 Action = $Action; Source = $Source; Stage = 'Failed'
@@ -449,7 +461,9 @@ function Get-SandboxOperation([guid]$RunId) {
 function Stop-SandboxOperation([guid]$RunId) {
     $null = Get-SandboxSession
     if ((Read-SandboxJson "$Runs\Active.json") -ne $RunId.ToString()) { throw 'This operation is no longer active.' }
-    [IO.File]::WriteAllText("$(Get-SandboxRunPath $RunId)\stop.request", 'Stop requested')
+    $dir = Get-SandboxRunPath $RunId
+    [IO.File]::WriteAllText("$dir\stop.request", 'Stop requested')
+    Write-SandboxOperationLog "$dir\stop.log" 'Stop requested; package changes are not rolled back.'
 }
 
 function Send-SandboxToast([string]$Message) {
@@ -489,4 +503,5 @@ function Request-SandboxLogSync {
 Export-ModuleMember -Function Write-SandboxJson, Read-SandboxJson, Resolve-SandboxPath, Resolve-SandboxOperation,
     Get-SandboxSession, Get-SandboxRunPath, ConvertTo-WindowsArgument, Test-SandboxAdministrator,
     New-SandboxEntryCommand, Invoke-SandboxProcess, Stop-SandboxProcessTree,
-    Start-SandboxOperation, Get-SandboxOperation, Stop-SandboxOperation, Send-SandboxToast, Request-SandboxLogSync
+    Start-SandboxOperation, Get-SandboxOperation, Stop-SandboxOperation, Send-SandboxToast, Request-SandboxLogSync,
+    Write-SandboxOperationLog

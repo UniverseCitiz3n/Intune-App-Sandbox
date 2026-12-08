@@ -34,6 +34,7 @@ try {
         WorkingDirectory = $operation.Root
         Identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     }
+    Write-SandboxOperationLog "$runDir\operation.log" "Running: entry=$($operation.Entry) workingDirectory=$($operation.Root)"
 
     $command = New-SandboxEntryCommand $operation $request.Action
     $run = Invoke-SandboxProcess -FilePath $command.FilePath -ArgumentList $command.ArgumentList `
@@ -53,6 +54,7 @@ try {
     if ($cancelled -and !$failure) {
         $failure = 'The worker was stopped. Package changes are not rolled back; start a fresh Sandbox before another test.'
     }
+    Write-SandboxOperationLog "$runDir\operation.log" "Finished: stage=$stage exitCode=$exitCode cancelled=$cancelled cleanupUncertain=$cleanupUncertain error=$failure"
     # Copy the final installer log lines to the host before the result is published.
     try { $null = Request-SandboxLogSync -TimeoutSeconds 5 } catch { Write-Verbose "Log sync flush request failed: $($_.Exception.Message)" }
     try {

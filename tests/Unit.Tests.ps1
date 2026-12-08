@@ -409,9 +409,38 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 		}
 	}
 
+	It "records a requested <Action> from <Source> and a stop request" -ForEach @(
+		@{ Action = 'Install'; Source = 'Original' }
+		@{ Action = 'Uninstall'; Source = 'Decoded' }
+	) {
+		$module = Get-Module SandboxOperations
+		$previousRuns = & $module { $script:Runs }
+		$runs = Join-Path $TestDrive "Action-$Action"
+		$null = New-Item -ItemType Directory -Path $runs -Force
+		$session = [pscustomobject]@{
+			Stage = 'Ready'; Identity = 'WDAGUtilityAccount'; SessionId = [guid]::NewGuid().ToString()
+			Setup = 'Install-App.ps1'; DecodedRoot = $FixtureRoot; OriginalRoot = $FixtureRoot
+		}
+		$null = New-Item -Path (Join-Path $FixtureRoot 'Remove-App.ps1') -ItemType File -Force
+		Mock Get-SandboxSession -ModuleName SandboxOperations { $session }
+		Mock Start-Process -ModuleName SandboxOperations {}
+		& $module { param($r) $script:Runs = $r } $runs
+		try {
+			$id = Start-SandboxOperation -Action $Action -Source $Source -UninstallScript 'Remove-App.ps1'
+			$dir = Join-Path $runs $id
+			$log = [IO.File]::ReadAllText((Join-Path $dir 'operation.log'))
+			$log | Should -Match "action=$Action source=$Source"
+			$log | Should -Match "run=$id"
+			$log | Should -Match 'identity=WDAGUtilityAccount'
+			Stop-SandboxOperation ([guid]$id)
+			[IO.File]::ReadAllText((Join-Path $dir 'stop.log')) | Should -Match 'Stop requested'
+		} finally { & $module { param($r) $script:Runs = $r } $previousRuns }
+	}
+
 	It "records <Scenario> and preserves the correct session gate" -ForEach @(
 		@{ Scenario = 'entry point resolution failure'; ExpectedStage = 'Failed'; ExpectedSession = 'Ready'; GateExists = $false; Message = 'Entry point not found' }
 		@{ Scenario = 'uncertain process cleanup'; ExpectedStage = 'Interrupted'; ExpectedSession = 'Interrupted'; GateExists = $true; Message = 'access denied' }
+		@{ Scenario = 'successful operation'; ExpectedStage = 'Completed'; ExpectedSession = 'Ready'; GateExists = $false; Message = $null }
 	) {
 		$runId = [guid]::NewGuid()
 		$runDir = Join-Path $TestDrive $runId.ToString()
@@ -435,6 +464,10 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 		}
 		Mock New-SandboxEntryCommand { [pscustomobject]@{ FilePath = 'fixture'; ArgumentList = '' } }
 		Mock Invoke-SandboxProcess {
+			if ($Scenario -eq 'successful operation') {
+				return [pscustomobject]@{ Cancelled = $false; Interrupted = $false; CleanupUncertain = $false
+					Error = $null; ExitCode = 0 }
+			}
 			[pscustomobject]@{ Cancelled = $true; Interrupted = $false; CleanupUncertain = $true
 				Error = 'access denied'; ExitCode = $null }
 		}
@@ -447,7 +480,15 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 			& ([scriptblock]::Create($worker)) -RunId $runId
 			$result = Read-SandboxJson (Join-Path $runDir 'result.json')
 			$result.Stage | Should -Be $ExpectedStage
-			$result.Error | Should -Match $Message
+			$log = [IO.File]::ReadAllText((Join-Path $runDir 'operation.log'))
+			$log | Should -Match "stage=$ExpectedStage"
+			if ($Message) {
+				$result.Error | Should -Match $Message
+				$log | Should -Match $Message
+			} else {
+				$result.ExitCode | Should -Be 0
+				$log | Should -Match 'exitCode=0'
+			}
 			(Read-SandboxJson (Join-Path $stateDir 'Session.json')).Stage | Should -Be $ExpectedSession
 			Test-Path -LiteralPath (Join-Path $runs 'Active.json') | Should -Be $GateExists
 		} finally { $env:ProgramData = $oldProgramData }
@@ -879,6 +920,51 @@ Describe "SANDBOX LOG STREAMING" {
 		Test-Path -LiteralPath (Join-Path $fixture.Destination 'Fixture\ignored.txt') | Should -BeFalse
 	}
 
+	It "streams each Companion run's action and output without copying run records or inventory" {
+		$fixture = New-LogSyncFixture 'CompanionRuns'
+		$source = @(Get-SandboxLogSyncSource -Config @{ InstallRoot = (Join-Path $fixture.Root 'LogSync') } |
+			Where-Object Label -eq 'CompanionRuns')
+		$source.Count | Should -Be 1
+		$source[0].Path | Should -Be (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'IntuneAppSandbox\Runs')
+		$source[0].Path = $fixture.Source
+		$fixture.Sources = $source
+		$first = Join-Path $fixture.Source 'first-run'
+		$null = New-Item -ItemType Directory -Path $first -Force
+		[IO.File]::WriteAllText((Join-Path $first 'operation.log'), "Install Original`r`n")
+		[IO.File]::WriteAllText((Join-Path $first 'stdout.log'), "initial output`r`n")
+		[IO.File]::WriteAllText((Join-Path $first 'request.json'), 'private request')
+		[IO.File]::WriteAllText((Join-Path $first 'detection.csv'), 'private inventory')
+		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+		[IO.File]::AppendAllText((Join-Path $first 'stdout.log'), "later output`r`n")
+		$second = Join-Path $fixture.Source 'second-run'
+		$null = New-Item -ItemType Directory -Path $second -Force
+		[IO.File]::WriteAllText((Join-Path $second 'operation.log'), "Uninstall Decoded`r`n")
+		[IO.File]::WriteAllText((Join-Path $second 'stderr.log'), "uninstall error`r`n")
+		[IO.File]::WriteAllText((Join-Path $second 'stop.log'), "Stop requested`r`n")
+		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+		Get-CopiedText $fixture 'CompanionRuns\first-run\stdout.log' | Should -Be "initial output`r`nlater output`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\first-run\operation.log' | Should -Be "Install Original`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\second-run\operation.log' | Should -Be "Uninstall Decoded`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\second-run\stderr.log' | Should -Be "uninstall error`r`n"
+		Get-CopiedText $fixture 'CompanionRuns\second-run\stop.log' | Should -Be "Stop requested`r`n"
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run\request.json') | Should -BeFalse
+		Test-Path -LiteralPath (Join-Path $fixture.Destination 'CompanionRuns\first-run\detection.csv') | Should -BeFalse
+	}
+
+	It "discovers and streams logs created in the original mapped package" {
+		$fixture = New-LogSyncFixture 'OriginalPackage'
+		$source = @(Get-SandboxLogSyncSource -Config @{ InstallRoot = (Join-Path $fixture.Root 'LogSync'); OriginalRoot = $fixture.Root } |
+			Where-Object Label -eq 'PSADT-OriginalPackage')
+		$source.Count | Should -Be 1
+		$source[0].Path | Should -Be (Join-Path $fixture.Root 'Logs')
+		$fixture.Sources = $source
+		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+		$null = New-Item -ItemType Directory -Path $source[0].Path -Force
+		[IO.File]::WriteAllText((Join-Path $source[0].Path 'retry.log'), 'mapped-folder retry')
+		(Invoke-FixtureCycle $fixture).Errors | Should -Be 0
+		Get-CopiedText $fixture 'PSADT-OriginalPackage\retry.log' | Should -Be 'mapped-folder retry'
+	}
+
 	It "copies appended text while the writer keeps the log open with <Share> sharing" -TestCases @(
 		@{ Share = 'Read' }
 		@{ Share = 'ReadWrite' }
@@ -1187,6 +1273,7 @@ Describe "SANDBOX LOG STREAMING" {
 			$config.StatePath | Should -Be (Join-Path $fixture.Install 'state.json')
 			$config.UserTemp | Should -Be 'C:\Users\WDAGUtilityAccount\AppData\Local\Temp'
 			$config.DecodedRoot | Should -Be 'C:\Temp'
+			$config.OriginalRoot | Should -Be $fixture.Package
 			Test-Path -LiteralPath $config.DestinationRoot -PathType Container | Should -BeTrue
 			$expectedArguments = '*-File "{0}" -ConfigPath "{1}"' -f (Join-Path $fixture.Install 'Start-SandboxLogSync.ps1'), $result.ConfigPath
 			Should -Invoke Stop-ScheduledTask -Times 1 -Exactly

@@ -37,7 +37,7 @@ foreach ($name in 'state.json', 'LogSync.log', 'config.json') {
 }
 
 $sessionId = [guid]::NewGuid().ToString()
-$destination = Join-Path $PackageRoot ('IntuneAppSandboxLogs\{0}_{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $sessionId.Substring(0, 8))
+$destination = Join-Path $PackageRoot ('Test artefacts\IntuneAppSandboxLogs\{0}_{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $sessionId.Substring(0, 8))
 $null = [IO.Directory]::CreateDirectory($destination)
 $config = [ordered]@{
     SchemaVersion   = 1

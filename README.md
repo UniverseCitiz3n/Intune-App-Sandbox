@@ -96,7 +96,7 @@ The companion can run from **decoded files in `C:\Temp`** or from the **original
 
 For standard packages, uninstall requires you to select a package-local `.ps1` uninstall script. PSADT v3/v4 uninstall is offered only when the detected toolkit entry point declares its `DeploymentType` parameter. Registry `UninstallString` values are inventory data only and are never run automatically.
 
-Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported to `IntuneAppSandboxResults\<session>\<run>` under the mapped package folder. The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
+Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported under `Test artefacts` in the mapped package folder, with results in `IntuneAppSandboxResults\<session>\<run>`. The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
 
 The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
 
@@ -115,17 +115,21 @@ Before the Companion is provisioned, the Sandbox starts a background log copier 
 Each Sandbox session writes to its own folder, so earlier sessions are never overwritten:
 
 ```
-📁 <package folder>\IntuneAppSandboxLogs\
-    📁 20240101-120000_1a2b3c4d\           # <start time>_<session id>
-        📁 PSADT-WindowsLogsSoftware\      # C:\Windows\Logs\Software (*.log, *.lo_, recursive)
-        📁 PSADT-ProgramData\              # C:\ProgramData\PSAppDeployToolkit\Logs (*.log, *.lo_, recursive)
-        📁 PSADT-Package\                  # C:\Temp\Logs in the decoded package (*.log, *.lo_, recursive)
-        📁 PSADT-OriginalPackage\          # Logs in the original mapped package (*.log, *.lo_, recursive)
-        📁 IME\                            # Intune Management Extension logs (*.log, recursive)
-        📁 WindowsTemp\                    # C:\Windows\Temp\*.log
-        📁 UserTemp\                       # The Sandbox user's %TEMP%\*.log
-        📁 CompanionRuns\<run id>\         # operation.log, stop.log, stdout.log and stderr.log
-        📁 _LogSync\                       # manifest.json and the copier's own LogSync.log
+📁 <package folder>\Test artefacts\
+    📁 IntuneAppSandboxLogs\
+        📁 20240101-120000_1a2b3c4d\       # <start time>_<session id>
+            📁 PSADT-WindowsLogsSoftware\  # C:\Windows\Logs\Software (*.log, *.lo_, recursive)
+            📁 PSADT-ProgramData\          # C:\ProgramData\PSAppDeployToolkit\Logs (*.log, *.lo_, recursive)
+            📁 PSADT-Package\               # C:\Temp\Logs in the decoded package (*.log, *.lo_, recursive)
+            📁 PSADT-OriginalPackage\       # Logs in the original mapped package (*.log, *.lo_, recursive)
+            📁 IME\                         # Intune Management Extension logs (*.log, recursive)
+            📁 WindowsTemp\                 # C:\Windows\Temp\*.log
+            📁 UserTemp\                    # The Sandbox user's %TEMP%\*.log
+            📁 CompanionRuns\<run id>\      # operation.log, stop.log, stdout.log and stderr.log
+            📁 _LogSync\                    # manifest.json and the copier's own LogSync.log
+    📁 IntuneAppSandboxResults\
+        📁 <session>\
+            📁 <run>\
 ```
 
 Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.
@@ -135,13 +139,13 @@ Each Companion run's `operation.log` records its action, source, entry point, ex
 - **Truncated or recreated logs.** If a log is truncated, overwritten, or deleted and recreated, the existing copy is kept unchanged and the new content goes to a new generation file such as `Setup.gen2.log`.
 - **Rotated logs.** When a log is renamed (for example a PSADT `.log` rotated to `.lo_`), the rest of its content is still appended to the original copy and the manifest records the new name. A new file at the original path gets a new generation file.
 - **Locked logs.** Files opened exclusively by a writer are retried with increasing delay (up to 30 seconds) and catch up once they can be read.
-- **Before results are published.** The installation worker asks the copier to flush and waits up to 5 seconds before it writes the `.code` marker, `detection.csv`, and the `IntuneAppSandboxResults` export. A missed flush only means the copy lags behind by up to one poll interval.
+- **Before results are published.** The installation worker asks the copier to flush and waits up to 5 seconds before it writes the `.code` marker, `detection.csv`, and the `Test artefacts\IntuneAppSandboxResults` export. A missed flush only means the copy lags behind by up to one poll interval.
 - **Closing the Sandbox.** The final copy is best-effort. Closing the window stops the virtual machine immediately, so content written in the last second or so may be missing.
 - **Skipped files.** Hard-linked files and folders reached through junctions or symbolic links are skipped. A file whose host destination path exceeds the Windows path limit fails on its own without stopping other files; its error is recorded in the manifest.
 
 Log streaming is best-effort and never blocks the test. If it cannot start, the installation continues and `Intune-App-Sandbox-startup.log` on the Sandbox desktop reports `Log streaming is unavailable`.
 
-> **Before repacking:** IntuneWinAppUtil packs the whole folder. Delete or move `IntuneAppSandboxLogs`, `IntuneAppSandboxResults`, the `.code` marker, and `detection.csv` from the package folder before you pack it again.
+> **Before repacking:** IntuneWinAppUtil packs the whole folder. Delete or move `Test artefacts`, the `.code` marker, and `detection.csv` from the package folder before you pack it again.
 
 ### PSADT Package Support
 

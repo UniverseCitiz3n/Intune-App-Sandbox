@@ -488,6 +488,8 @@ Set-Content -LiteralPath '$childPid' -Value ([Diagnostics.Process]::Start(`$info
 			} else {
 				$result.ExitCode | Should -Be 0
 				$log | Should -Match 'exitCode=0'
+				$result.ExportPath | Should -Be (Join-Path $TestDrive "Test artefacts\IntuneAppSandboxResults\$($session.SessionId)\$runId")
+				Test-Path -LiteralPath $result.ExportPath -PathType Container | Should -BeTrue
 			}
 			(Read-SandboxJson (Join-Path $stateDir 'Session.json')).Stage | Should -Be $ExpectedSession
 			Test-Path -LiteralPath (Join-Path $runs 'Active.json') | Should -Be $GateExists
@@ -1269,7 +1271,7 @@ Describe "SANDBOX LOG STREAMING" {
 			$config = Read-SandboxLogSyncConfig -Path $result.ConfigPath
 			$config.SessionId | Should -Be $result.SessionId
 			$config.DestinationRoot | Should -Be $result.DestinationRoot
-			$config.DestinationRoot | Should -Match ('^' + [regex]::Escape($fixture.Package) + '\\IntuneAppSandboxLogs\\\d{8}-\d{6}_[0-9a-f]{8}$')
+			$config.DestinationRoot | Should -Match ('^' + [regex]::Escape($fixture.Package) + '\\Test artefacts\\IntuneAppSandboxLogs\\\d{8}-\d{6}_[0-9a-f]{8}$')
 			$config.StatePath | Should -Be (Join-Path $fixture.Install 'state.json')
 			$config.UserTemp | Should -Be 'C:\Users\WDAGUtilityAccount\AppData\Local\Temp'
 			$config.DecodedRoot | Should -Be 'C:\Temp'

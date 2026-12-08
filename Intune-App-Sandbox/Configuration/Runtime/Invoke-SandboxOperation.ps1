@@ -93,7 +93,7 @@ try {
         }
         Send-SandboxToast "Initial installation finished: $stage (exit $exitCode)"
     } else {
-        $export = Join-Path $session.OriginalRoot "IntuneAppSandboxResults\$($session.SessionId)\$RunId"
+        $export = Join-Path $session.OriginalRoot "Test artefacts\IntuneAppSandboxResults\$($session.SessionId)\$RunId"
         try {
             $null = [IO.Directory]::CreateDirectory($export)
             $result.ExportPath = $export

@@ -4,196 +4,265 @@
 [![PowerShell Gallery Downloads](https://img.shields.io/powershellgallery/dt/Intune-App-Sandbox)](https://www.powershellgallery.com/packages/Intune-App-Sandbox)
 [![License](https://img.shields.io/github/license/UniverseCitiz3n/Intune-App-Sandbox)](LICENSE)
 
-> 🧪 Test your Intune Win32 app deployment packages locally using Windows Sandbox before deploying to production.
+Test Intune Win32 app packages on your own machine before you upload them to Intune.
 
-A PowerShell module that enables you to pack and test [Win32 Content Prep Tool](https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool) packages (`.intunewin`) in an isolated Windows Sandbox environment—no need to deploy to actual devices during development.
+Intune-App-Sandbox adds two right-click actions to File Explorer:
 
-## ✨ Features
+- **Pack with IntunewinUtil**: turns a folder into an `.intunewin` package.
+- **Run test in Sandbox**: opens a clean Windows Sandbox, unpacks the `.intunewin` file, and runs its installer as SYSTEM or as a standard user.
 
-- **One-click packaging** — Right-click any folder to create `.intunewin` packages
-- **Isolated testing** — Run packages in Windows Sandbox without affecting your system
-- **SYSTEM and user-context execution** — Test packages as SYSTEM or as the Sandbox user
-- **PSADT support** — Automatic detection of PowerShell App Deployment Toolkit (v3 & v4) packages
-- **Exit code capture** — Retrieve `$LASTEXITCODE` from script execution for validation
-- **Toast notifications** — Visual progress feedback inside the Sandbox
-- **Sandbox desktop companion** — Retry installation, test an explicit uninstall, and inspect run logs
-- **Real-time log streaming** — PSADT, Intune Management Extension, and temp logs are copied to the host package folder while the test runs
+While the test runs, a small window in the Sandbox shows the installer output. You can use it to run the install again or test the uninstall. Installer logs are copied to your package folder as they are written, so you still have them after the Sandbox closes.
 
-## 📋 Prerequisites
+## Contents
 
-- Windows 10/11 Pro, Enterprise, or Education
-- PowerShell 5.1 or later
-- Administrator privileges
-- Windows Sandbox feature (will be enabled automatically if not already)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Prepare a package](#prepare-a-package)
+- [Test a package](#test-a-package)
+- [Use the Companion window](#use-the-companion-window)
+- [Find results and logs](#find-results-and-logs)
+- [Update](#update)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
 
-## 🚀 Installation
+## Requirements
 
-### Install from PowerShell Gallery
+- Windows 10 or 11 Pro, Enterprise, or Education. Windows Sandbox is not available on Home editions.
+- Windows PowerShell 5.1 or later.
+- An elevated (Run as administrator) PowerShell session for setup and updates.
+- Internet access during setup, to download Microsoft's `IntuneWinAppUtil.exe`.
+
+Setup enables the Windows Sandbox feature if it is turned off. Windows may ask you to restart afterwards.
+
+## Install
+
+Open PowerShell as administrator and run:
 
 ```powershell
 Install-Module -Name Intune-App-Sandbox
-```
-
-### Initial Setup
-
-Run the setup wizard to configure context menu integration:
-
-```powershell
 Add-SandboxShell
 ```
 
-This will:
-1. Enable the Windows Sandbox feature (if needed)
-2. Create the operating folder at `C:\SandboxEnvironment`
-3. Download the latest `IntuneWinAppUtil.exe` from Microsoft
-4. Add right-click context menu options
+`Add-SandboxShell` does the following:
 
-You can choose which context menu items to install:
-| Option | Description |
-|--------|-------------|
-| **Run test in Sandbox (SYSTEM)** | Test `.intunewin` files as SYSTEM |
-| **Run test in Sandbox (User)** | Test `.intunewin` files as `WDAGUtilityAccount` |
-| **Pack with IntunewinUtil** | Package folders into `.intunewin` format |
-| **Both** | Install both options (recommended) |
+1. Enables Windows Sandbox, if needed.
+2. Copies the module's scripts to `C:\SandboxEnvironment\bin`.
+3. Downloads the latest `IntuneWinAppUtil.exe` from [Microsoft's GitHub repository](https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool).
+4. Asks which right-click actions you want:
 
-## 🔄 Updating
+| Choice | What you get |
+|--------|--------------|
+| `1` | **Run test in Sandbox (SYSTEM)** and **Run test in Sandbox (User)** on `.intunewin` files |
+| `2` | **Pack with IntunewinUtil** on folders |
+| `3` | All of the above (recommended) |
+
+## Quick start
+
+1. Create a folder and put an install script with the same name inside it, for example `Install-VSCode\Install-VSCode.ps1`.
+2. Right-click the folder and select **Pack with IntunewinUtil**.
+3. Right-click the new `.intunewin` file and select **Run test in Sandbox (SYSTEM)**.
+4. Watch the install in the Companion window that opens inside the Sandbox.
+
+![Packing a folder](packintuneutil.gif)
+
+## Prepare a package
+
+Put everything the installer needs in one folder. **The folder name must match the name of your install script.**
+
+```text
+Install-VSCode\
+    Install-VSCode.ps1      <- runs during the test
+    VSCodeSetup.exe
+    config.json
+```
+
+The packer creates `Install-VSCode.intunewin` in the same folder.
+
+### PSADT packages
+
+[PowerShell App Deployment Toolkit](https://psappdeploytoolkit.com/) packages use a different entry point. To pack them, end the folder name with `PSADT` or `PSADTv4`:
+
+| Toolkit | Folder name ends with | Packed setup file | What the test runs |
+|---------|-----------------------|-------------------|--------------------|
+| PSADT v3 | `PSADT` (for example `VSCode-PSADT`) | `Deploy-Application.exe` | `Deploy-Application.exe` |
+| PSADT v4 | `PSADTv4` (for example `VSCode-PSADTv4`) | `Invoke-AppDeployToolkit.exe` | `Invoke-AppDeployToolkit.ps1` |
+| Standard | Anything else | `<FolderName>.ps1` | `<FolderName>.ps1` |
+
+The test chooses the entry point from the `.intunewin` file name. A file named `Deploy-Application*.intunewin` is treated as PSADT v3, and `Invoke-AppDeployToolkit*.intunewin` as PSADT v4. The packer names the file this way for you.
+
+## Test a package
+
+Right-click an `.intunewin` file and select one of these actions:
+
+| Action | Runs the installer as |
+|--------|-----------------------|
+| **Run test in Sandbox (SYSTEM)** | `SYSTEM`, the account Intune uses for device-context apps |
+| **Run test in Sandbox (User)** | `WDAGUtilityAccount`, the signed-in Sandbox user |
+
+Windows Sandbox then:
+
+1. Decodes the `.intunewin` file and extracts it to `C:\Temp`.
+2. Starts copying logs to your package folder (see [Live log copies](#live-log-copies)).
+3. Opens the Companion window and adds a shortcut to it on the Sandbox desktop.
+4. Runs the installer and shows progress in toast notifications.
+
+The Sandbox has network access. Everything you change inside it is discarded when you close it, **except changes to your package folder** (see the warning below).
+
+![Testing a package](testsandbox.gif)
+
+> [!WARNING]
+> Your package folder is mapped into the Sandbox **with write access**. Anything the Sandbox writes there also changes the folder on your computer. Test with a copy of the package, not a shared or production folder.
+
+### Run a test from the command line
+
+You can also start a test without File Explorer, for example from VS Code or a script:
+
+```powershell
+C:\SandboxEnvironment\bin\Invoke-Test.ps1 -PackagePath 'C:\Packages\Install-VSCode\Install-VSCode.intunewin'
+C:\SandboxEnvironment\bin\Invoke-Test.ps1 -PackagePath 'C:\Packages\Install-VSCode\Install-VSCode.intunewin' -RunAsUser
+```
+
+## Use the Companion window
+
+The Companion is a desktop window inside the Sandbox. It opens on its own when the test starts. If you close it, open it again from the desktop shortcut.
+
+| Control | What it does |
+|---------|--------------|
+| **Sources** | Choose where the installer runs from. **Decoded files (C:\Temp)** is the default. **Original mapped folder** runs straight from your package folder on the host and shows a warning, because changes there affect your computer. |
+| **Run installation again** | Repeats the installation. |
+| **Run uninstall** | Runs an uninstall. See [Uninstall rules](#uninstall-rules). |
+| **Request stop** | Tries to stop the running installer and the processes it started. |
+| **Clear live view** | Hides the current output. Log files are not deleted, and new output keeps appearing. |
+| **Reload logs** | Shows the output of all runs seen in this window again. |
+| **Open C:\Temp**, **Open IME logs**, **Open PSADT logs**, **Open current run** | Open those folders. A folder that does not exist is reported as unavailable. |
+
+The output view follows new lines only while you are scrolled to the bottom, so you can scroll up and read without being interrupted. When you reopen the Companion, it shows the active run or, if none is running, the most recent one.
+
+### Uninstall rules
+
+- **Standard packages:** select a `.ps1` uninstall script from inside the package.
+- **PSADT v3 and v4:** uninstall is offered only if the toolkit script (`Deploy-Application.ps1` or `Invoke-AppDeployToolkit.ps1`) has a `DeploymentType` parameter.
+- The Companion never runs `UninstallString` values from the registry.
+
+### Stopping a run
+
+**Request stop** interrupts the installer. It does not undo anything the installer already changed. Processes started outside the installer's process tree might keep running. After you stop a run, close the Sandbox and start a new test. If the stop cannot be confirmed, the Companion reports an error and blocks new runs.
+
+## Find results and logs
+
+All of these paths are in your package folder on the host, unless noted otherwise.
+
+| What | Where |
+|------|-------|
+| Exit code of the first installation | An empty file named after the code, for example `0.code` |
+| Installed apps found in the registry after the first installation | `detection.csv` |
+| Results of runs started from the Companion | `Test artefacts\IntuneAppSandboxResults\<UTC time>_<action>\`, for example `20261208-123456-789_Install` |
+| Live copies of installer logs | `Test artefacts\IntuneAppSandboxLogs\<start time>_<session id>\` |
+| Output of every run, including the first installation | `Test artefacts\IntuneAppSandboxLogs\<start time>_<session id>\CompanionRuns\` |
+| Startup errors | `Intune-App-Sandbox-startup.log` on the **Sandbox** desktop |
+| Full run history | `C:\ProgramData\IntuneAppSandbox\Runs` **inside the Sandbox** |
+
+> [!NOTE]
+> An exit code of `0` and an entry in `detection.csv` are useful signals, but they do not prove that the app installed correctly or that your Intune detection rule will find it. Check the app and your detection rule yourself.
+
+### Live log copies
+
+About once a second, the Sandbox copies new log content to the `Test artefacts` folder in your package folder. You can open the logs on your computer while the test is still running. Each test gets its own folder, so earlier results are never overwritten.
+
+```text
+Test artefacts\
+    IntuneAppSandboxLogs\
+        20240101-120000_1a2b3c4d\        <start time>_<session id>
+            PSADT-WindowsLogsSoftware\   C:\Windows\Logs\Software (*.log, *.lo_)
+            PSADT-ProgramData\           C:\ProgramData\PSAppDeployToolkit\Logs (*.log, *.lo_)
+            PSADT-Package\               C:\Temp\Logs (*.log, *.lo_)
+            PSADT-OriginalPackage\       Logs folder in your package folder (*.log, *.lo_)
+            IME\                         Intune Management Extension logs (*.log)
+            WindowsTemp\                 C:\Windows\Temp\*.log
+            UserTemp\                    The Sandbox user's %TEMP%\*.log
+            CompanionRuns\
+                Companion.log            Timeline of every run in this Sandbox session
+                <run id>\
+                    stdout.log           Output of this run
+                    stderr.log           Errors of this run
+            _LogSync\                    manifest.json and the copier's own LogSync.log
+    IntuneAppSandboxResults\
+        20261208-123456-789_Install\     Results of one Companion run
+```
+
+Folders are searched recursively, except the two `Temp` folders. A source folder that does not exist yet is picked up when it appears. `_LogSync\manifest.json` lists where each copied file came from.
+
+`CompanionRuns\Companion.log` records each run's action, source, entry point, account, stop requests, and outcome. Each run's output and errors are copied separately under `CompanionRuns\<run id>\`.
+
+> [!CAUTION]
+> Installer output can contain sensitive data, such as license keys or account names. Protect the package folder accordingly.
+
+Log copying is best-effort. If it cannot start, the test still runs and `Intune-App-Sandbox-startup.log` on the Sandbox desktop says `Log streaming is unavailable`.
+
+<details>
+<summary>How log copying handles special cases</summary>
+
+- **Encoding:** bytes are copied unchanged, so UTF-8 and UTF-16 logs keep their encoding.
+- **Truncated or recreated logs:** the existing copy is kept. New content goes to a new file, such as `Setup.gen2.log`.
+- **Renamed logs:** if a log is renamed (for example, PSADT rotating `.log` to `.lo_`), content is still added to the original copy, and the manifest records the new name. A new file at the old path gets a new `.genN` file.
+- **Locked logs:** files locked by another process are retried with growing delays of up to 30 seconds.
+- **Before results are written:** the installer asks the copier to catch up and waits up to 5 seconds. If that times out, the copy is at most about one second behind.
+- **Closing the Sandbox:** closing the window stops the Sandbox at once. The last second or so of log output might be missing.
+- **Skipped files:** hard-linked files, and folders reached through junctions or symbolic links, are skipped. A file whose path on the host is too long fails on its own, and the error is recorded in the manifest.
+
+</details>
+
+> [!IMPORTANT]
+> **Clean up before you repack.** IntuneWinAppUtil packs the whole folder. Before packing again, delete or move the `Test artefacts` folder, the `.code` file, and `detection.csv`.
+
+## Update
+
+Open PowerShell as administrator and run:
 
 ```powershell
 Update-Module -Name Intune-App-Sandbox
 Update-SandboxShell
 ```
 
-If provisioning reports `Required Companion file is missing: Companion\Start-Companion.ps1`, check `C:\SandboxEnvironment\bin` on the host. The launcher belongs under `Companion` and the worker under `Runtime`, not directly in `bin`. From an elevated PowerShell session, run `Update-SandboxShell` with the corrected module loaded, then start a fresh Sandbox. No package rebuild is needed.
+`Update-SandboxShell` refreshes the scripts in `C:\SandboxEnvironment\bin` and downloads the latest `IntuneWinAppUtil.exe`. You do not need to repack your packages. Start a new test to use the updated version.
 
-## 📖 Usage
+## Troubleshooting
 
-### Packaging a Script
+| Problem | What to try |
+|---------|-------------|
+| The right-click actions are missing | Run `Add-SandboxShell` from an elevated PowerShell session. |
+| Windows Sandbox does not start | Check that the Windows Sandbox feature is turned on, and restart Windows if setup just enabled it. |
+| The Sandbox opens, but the Companion or installation does not start | Look for `Intune-App-Sandbox-startup.log` on the Sandbox desktop. It is created only when startup fails, so a missing file does not prove success. Check run results in `C:\ProgramData\IntuneAppSandbox\Runs` inside the Sandbox. |
+| `Required Companion file is missing: Companion\Start-Companion.ps1` | The files in `C:\SandboxEnvironment\bin` are incomplete or out of date. The Companion belongs in `bin\Companion` and the worker in `bin\Runtime`. Run `Update-SandboxShell` as administrator, then start a new test. |
+| `Test artefacts\IntuneAppSandboxLogs` is empty or stops growing | Check `Intune-App-Sandbox-startup.log` on the Sandbox desktop, `_LogSync\LogSync.log` in the session folder, and `C:\ProgramData\IntuneAppSandbox\LogSync\LogSync.log` inside the Sandbox. Errors for individual files are listed in `_LogSync\manifest.json`. |
+| The package does not decode | Repack the folder. The `.intunewin` file might be damaged. |
+| The install script does not run | Check that the folder name matches the script name exactly. |
 
-1. Create a folder with the **same name** as your install script:
-   ```
-   📁 Install-VSCode/
-       📄 Install-VSCode.ps1
-       📄 VSCodeSetup.exe
-       📄 config.json
-   ```
+## How it works
 
-2. Right-click the folder → **Pack with IntunewinUtil**
+### What runs where
 
-3. The `.intunewin` file is created in the same folder
+On your computer, `Invoke-Test.ps1` writes a Windows Sandbox configuration file (`.wsb`) and a startup script, then opens the Sandbox.
 
-![Pack](packintuneutil.gif)
+Inside the Sandbox, the startup script:
 
-### Testing a Package
+1. Decodes the package with `IntuneWinAppUtilDecoder.exe` and extracts it to `C:\Temp`.
+2. Starts the log copier as a SYSTEM scheduled task named `IntuneAppSandbox-LogSync`.
+3. Copies the Companion to `C:\ProgramData` inside the Sandbox and creates its desktop shortcut.
+4. Schedules the first installation as SYSTEM or as the Sandbox user.
 
-1. Right-click the `.intunewin` file → **Run test in Sandbox (SYSTEM)** or **Run test in Sandbox (User)**
+The first installation and every Companion request use the same background worker. Each run keeps its exit code, output, errors, registry snapshot, and timestamps under `C:\ProgramData\IntuneAppSandbox\Runs`. All runs in a session also add their events to `Runs\Companion.log`.
 
-2. Windows Sandbox decodes the package, provisions the Companion, and starts the initial installation
-3. The Companion opens automatically while the initial installation runs; use it to inspect live logs, repeat an installation, or run an uninstall
+For PowerShell scripts, the exit code is taken in this order:
 
-Extraction uses .NET's built-in ZIP support. You do not need to install the `Expand-Archive` cmdlet in the Sandbox.
+1. The value passed to `exit` in the script.
+2. The last `$LASTEXITCODE` from a native program.
+3. `0` if the script succeeded, or `1` if it failed.
 
-The companion can run from **decoded files in `C:\Temp`** or from the **original mapped package folder**. Decoded files are selected by default. The original folder is writable from Sandbox, so changes made there also affect the host folder; the companion warns before using it.
+### Sandbox configuration
 
-For standard packages, uninstall requires you to select a package-local `.ps1` uninstall script. PSADT v3/v4 uninstall is offered only when the detected toolkit entry point declares its `DeploymentType` parameter. Registry `UninstallString` values are inventory data only and are never run automatically.
-
-Runs are isolated under `C:\ProgramData\IntuneAppSandbox\Runs`. GUI run logs and results are exported under `Test artefacts` in the mapped package folder, with each result run in a single-level `IntuneAppSandboxResults\<yyyyMMdd-HHmmss-fff>_<action>` folder (UTC). The live log view wraps long lines and follows new output only while already scrolled to the bottom. The original automatic installation continues to export its numeric `.code` marker and `detection.csv`. Inventory is a snapshot of registry entries in the operation's execution context, not Intune detection or proof that an application installed correctly.
-
-The live view keeps output from runs observed while the Companion is open. **Clear live view** hides existing output without deleting log files; new output continues to appear. **Reload logs** restores the observed runs from their saved logs. When the Companion is reopened, it initially shows the active or most recent run.
-
-PowerShell package output is captured as plain text, including host messages, warnings, and errors, so stopping a run does not expose serialized CLIXML in the live view.
-
-The companion can open `C:\Temp`, Intune Management Extension logs when installed, and a known PSADT log directory when present. Missing optional log folders are reported as unavailable. Stopping an operation attempts to terminate the package process and its observed descendants. Processes launched outside that tree may remain. Stop is not rollback; an interrupted run requires a fresh Sandbox before another test. If termination cannot be confirmed, the run remains gated and reports the error.
-
-The VS Code extension can also launch `Invoke-Test.ps1` directly. Its `-PackagePath` parameter and optional `-RunAsUser` switch remain supported.
-
-![Test](testsandbox.gif)
-
-### Real-time log streaming
-
-Before the Companion is provisioned, the Sandbox starts a background log copier as a SYSTEM scheduled task named `IntuneAppSandbox-LogSync`. About once per second it appends new log content to the mapped package folder on the host. You can follow installer logs in a host editor while the test runs, and they remain after the Sandbox closes.
-
-Each Sandbox session writes to its own folder, so earlier sessions are never overwritten:
-
-```
-📁 <package folder>\Test artefacts\
-    📁 IntuneAppSandboxLogs\
-        📁 20240101-120000_1a2b3c4d\       # <start time>_<session id>
-            📁 PSADT-WindowsLogsSoftware\  # C:\Windows\Logs\Software (*.log, *.lo_, recursive)
-            📁 PSADT-ProgramData\          # C:\ProgramData\PSAppDeployToolkit\Logs (*.log, *.lo_, recursive)
-            📁 PSADT-Package\               # C:\Temp\Logs in the decoded package (*.log, *.lo_, recursive)
-            📁 PSADT-OriginalPackage\       # Logs in the original mapped package (*.log, *.lo_, recursive)
-            📁 IME\                         # Intune Management Extension logs (*.log, recursive)
-            📁 WindowsTemp\                 # C:\Windows\Temp\*.log
-            📁 UserTemp\                    # The Sandbox user's %TEMP%\*.log
-            📁 CompanionRuns\
-                📄 Companion.log            # operation timeline for this Sandbox session
-                📁 <run-id>\
-                    📄 stdout.log            # captured output for this run
-                    📄 stderr.log            # captured errors for this run
-            📁 _LogSync\                    # manifest.json and the copier's own LogSync.log
-    📁 IntuneAppSandboxResults\
-        📁 20261208-123456-789_Install\
-```
-
-Source folders that do not exist are skipped, and they are picked up if they appear later. `_LogSync\manifest.json` lists the source and destination of every copied file.
-All Companion runs in one Sandbox session append operation events to `CompanionRuns\Companion.log`. Timestamped entries identify each run's action, source, entry point, execution context, stop requests, and outcome. Captured stdout and stderr are streamed separately under `CompanionRuns\<run-id>\`, including for the initial install. The Companion uses the guest-local run files for its live view, and result exports retain their per-run diagnostic copies. Other run records, including request data and inventory files, are not streamed. Installer and IME logs remain separate byte-exact copies. Logs may contain sensitive installer output; protect the mapped package folder accordingly.
-
-- **Exact copies.** Bytes are appended unchanged, so UTF-8 and UTF-16 logs keep their encoding.
-- **Truncated or recreated logs.** If a log is truncated, overwritten, or deleted and recreated, the existing copy is kept unchanged and the new content goes to a new generation file such as `Setup.gen2.log`.
-- **Rotated logs.** When a log is renamed (for example a PSADT `.log` rotated to `.lo_`), the rest of its content is still appended to the original copy and the manifest records the new name. A new file at the original path gets a new generation file.
-- **Locked logs.** Files opened exclusively by a writer are retried with increasing delay (up to 30 seconds) and catch up once they can be read.
-- **Before results are published.** The installation worker asks the copier to flush and waits up to 5 seconds before it writes the `.code` marker, `detection.csv`, and the `Test artefacts\IntuneAppSandboxResults` export. A missed flush only means the copy lags behind by up to one poll interval.
-- **Closing the Sandbox.** The final copy is best-effort. Closing the window stops the virtual machine immediately, so content written in the last second or so may be missing.
-- **Skipped files.** Hard-linked files and folders reached through junctions or symbolic links are skipped. A file whose host destination path exceeds the Windows path limit fails on its own without stopping other files; its error is recorded in the manifest.
-
-Log streaming is best-effort and never blocks the test. If it cannot start, the installation continues and `Intune-App-Sandbox-startup.log` on the Sandbox desktop reports `Log streaming is unavailable`.
-
-> **Before repacking:** IntuneWinAppUtil packs the whole folder. Delete or move `Test artefacts`, the `.code` marker, and `detection.csv` from the package folder before you pack it again.
-
-### PSADT Package Support
-
-The module automatically detects PowerShell App Deployment Toolkit packages:
-
-| Package Type | Detection | Setup File |
-|--------------|-----------|------------|
-| **PSADT v3** | Folder name contains `PSADT` | `Deploy-Application.exe` |
-| **PSADT v4** | Package contains `Invoke-AppDeployToolkit.ps1` | `Invoke-AppDeployToolkit.ps1` |
-| **Standard** | Any other folder | `<FolderName>.ps1` |
-
-## ⚙️ How It Works
-
-### Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        HOST MACHINE                             │
-├─────────────────────────────────────────────────────────────────┤
-│  Right-click .intunewin                                         │
-│         │                                                       │
-│         ▼                                                       │
-│  ┌─────────────────┐    ┌──────────────────────────────────┐   │
-│  │ Invoke-Test.ps1 │───▶│ Generate .wsb configuration file │   │
-│  └─────────────────┘    └──────────────────────────────────┘   │
-│                                    │                            │
-│         ┌──────────────────────────┘                            │
-│         ▼                                                       │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │                    WINDOWS SANDBOX                          ││
-│  │  ┌───────────────────────────────────────────────────────┐  ││
-│  │  │ 1. Decode .intunewin using IntuneWinAppUtilDecoder    │  ││
-│  │  │ 2. Extract package contents to C:\Temp                │  ││
-│  │  │ 3. Copy the companion to guest-local ProgramData       │  ││
-│  │  │ 4. Schedule the initial install in the selected context│  ││
-│  │  │ 5. Capture operation results and create a desktop link │  ││
-│  │  │ 6. Run later GUI requests through the same worker      │  ││
-│  │  └───────────────────────────────────────────────────────┘  ││
-│  └─────────────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Sandbox Configuration
-
-A `.wsb` file is dynamically generated with:
+The generated `.wsb` file looks like this:
 
 ```xml
 <Configuration>
@@ -215,52 +284,37 @@ A `.wsb` file is dynamically generated with:
 </Configuration>
 ```
 
-### Operation results
+Your package folder is writable. The `bin` folder with the module's scripts is read-only.
 
-Operations use a guest-local worker and retain their exit code, output, error stream, registry inventory snapshot, and timestamps under `C:\ProgramData\IntuneAppSandbox`. For PowerShell entry points the exit code is the script's explicit `exit` code, otherwise the last native `$LASTEXITCODE`, otherwise 0 or 1 depending on whether the script succeeded. Initial-install results also keep the existing numeric `.code` marker and `detection.csv` in the mapped package folder. A zero exit code alone is not proof of successful Intune detection.
+### Files on your computer
 
-## 📁 File Structure
-
-```
+```text
 C:\SandboxEnvironment\
-└── bin\
-    ├── IntuneWinAppUtil.exe        # Microsoft Win32 Content Prep Tool
-    ├── IntuneWinAppUtilDecoder.exe # Package decoder for Sandbox
-    ├── Invoke-IntunewinUtil.ps1    # Packing script
-    ├── Invoke-Test.ps1             # Test orchestration script
-    ├── New-WSBConfig.ps1           # Sandbox config generator
-    ├── New-LogonScriptContent.ps1  # Logon script generator
-    ├── Initialize-SandboxCompanion.ps1
-    ├── Register-SandboxLogSync.ps1 # Starts real-time log streaming
-    ├── Companion\                  # WPF window and launcher
-    ├── Runtime\                    # Shared guest operation runner and log copier
-    ├── New-ToastNotification.ps1   # Toast notification helper
-    └── toast.xml                   # Toast notification template
+    <package>.wsb                        Generated for each test
+    bin\
+        IntuneWinAppUtil.exe             Microsoft packer, downloaded during setup
+        IntuneWinAppUtilDecoder.exe      Unpacks .intunewin files inside the Sandbox
+        Invoke-IntunewinUtil.ps1         Packs a folder
+        Invoke-Test.ps1                  Starts a test
+        New-WSBConfig.ps1                Writes the .wsb file
+        New-LogonScriptContent.ps1       Writes the Sandbox startup scripts
+        New-PreLogonScriptContent.ps1
+        Initialize-SandboxCompanion.ps1  Installs the Companion inside the Sandbox
+        Register-SandboxLogSync.ps1      Starts the log copier
+        New-ToastNotification.ps1        Shows toast notifications
+        toast.xml
+        Companion\                       Companion window
+        Runtime\                         Background worker and log copier
 ```
 
-## 🐛 Troubleshooting
+## Contributing
 
-| Issue | Solution |
-|-------|----------|
-| Context menu not appearing | Run `Add-SandboxShell` as Administrator |
-| Sandbox won't start | Ensure Windows Sandbox feature is enabled |
-| Sandbox opens but the Companion or initial install does not start | Once the bootstrap runs, startup and Companion provisioning errors produce `Intune-App-Sandbox-startup.log` on the desktop; successful startup does not. A missing log does not prove success. Check installer results separately under `C:\ProgramData\IntuneAppSandbox\Runs`. After updating the scripts, start a new test from the context menu to regenerate the `.wsb` file. |
-| `IntuneAppSandboxLogs` is empty or stops growing | Check `Intune-App-Sandbox-startup.log` on the Sandbox desktop for `Log streaming is unavailable`, `_LogSync\LogSync.log` in the session folder, and `C:\ProgramData\IntuneAppSandbox\LogSync\LogSync.log` inside the Sandbox. Per-file errors such as locked or over-long paths are listed in `_LogSync\manifest.json`. |
-| Package fails to decode | Verify the `.intunewin` file is not corrupted |
-| Script not executing | Check that folder name matches script name |
+Contributions are welcome. Please open an issue or a pull request.
 
-## 🤝 Contributing
+## License
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+MIT. See [LICENSE](LICENSE).
 
-## 📄 License
+## Author
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 👤 Author
-
-**Maciej Horbacz** ([@UniverseCitiz3n](https://github.com/UniverseCitiz3n))
-
----
-
-⭐ If this project helps you, consider giving it a star!
+Maciej Horbacz ([@UniverseCitiz3n](https://github.com/UniverseCitiz3n))
